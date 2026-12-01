@@ -1,18 +1,18 @@
 # RASCBEC - Raman Spectroscopy Calculation via Born Effective Charge
 
-> **This is a community fork** of the original [RASCBEC](https://github.com/rruuiizz/RASCBEC) by Rui Zhang et al. The underlying physics and RASCBEC method are unchanged. This fork refactors the scripts for practical use on large doped supercells, adds a complete plotting pipeline, and introduces multi-composition comparison tools (single-spectrum, waterfall, and two-dopant composition matrix).
+> **This repository is a fork** of the original [RASCBEC](https://github.com/rruuiizz/RASCBEC) by Rui Zhang et al. The underlying physics and RASCBEC method are unchanged. This fork refactors the scripts for use with large doped supercells, and adds plotting tools for individual spectra, waterfall comparisons, and two-dopant composition matrices.
 
 ---
 
-## Built for Speed
+## Performance
 
-Every stage of the pipeline is engineered for throughput: a full composition series - the eight finite-field BEC runs, the NAC multi-direction averaging, and the multi-composition figures - completes in a small fraction of the time a naive implementation requires. The physics is unchanged from the original; the speed gains come from replacing Python-level loops, serial file I/O, and single-threaded bottlenecks with vectorised computation, parallel execution, and I/O that reads only what it needs.
+For a full composition series, the eight finite-field BEC runs, directional NAC averaging, and comparison plots take a fraction of the time required by a straightforward implementation. The physics is unchanged from the original; the speed gains come from replacing Python-level loops, serial file I/O, and single-threaded bottlenecks with vectorised computation, parallel execution, and targeted file reads.
 
-| Technique | Where | Why it is fast |
+| Technique | Where | Performance effect |
 | --- | --- | --- |
 | **Vectorised Raman activity** | `RASCBEC_phonopy.py`, `RASCBEC_VASP.py` | The O(N·27) nested-Placzek loop is a single BLAS-backed `np.einsum('tikj,sti->sjk')` — the dominant CPU cost of the original, dropping from hours to seconds for large supercells |
 | **Process-pool parallelism** (`--jobs`) | all compute/plot scripts | Each independent unit (a BEC `OUTCAR`, a NAC direction, or a spectrum's Lorentzian broadening) runs in its own worker process via a `fork` context, so multi-CPU machines are fully used instead of single-threaded. `--jobs 1` reproduces the sequential path |
-| **Parallel per-direction phonopy** (`--jobs`, `--threads`) | `gen_nac.py` | The NAC direction runs are parallel processed; workers × threads is capped to the core count so N processes don't oversubscribe the box |
+| **Parallel per-direction phonopy** (`--jobs`, `--threads`) | `gen_nac.py` | The NAC direction runs run in parallel; workers × threads is capped to the core count to prevent CPU oversubscription |
 | **Reverse-scan BEC reader** | `RASCBEC_phonopy.py`, `RASCBEC_VASP.py` | Reads from the *end* of the `OUTCAR` to the last BEC block, so a multi-GB file is not fully re-parsed for the one block needed |
 | **Minimal stray E-field** (setup guidance) | INCAR guidance | Setting inactive `EFIELD_PEAD` components to `1E-4` rather than `0` avoids VASP's implicit reset to `+0.01`, keeping the total stray field small so each SCF converges in fewer iterations — faster BEC runs with no change to the central-difference result |
 | **Single-collection stick rendering** | `plot_raman.py`, `compare_raman.py`, `compare_raman_matrix.py` | Tens of thousands of mode sticks are drawn as one `LineCollection` instead of one line artist per mode — the difference between seconds and minutes for multi-thousand-mode NAC output |
@@ -20,7 +20,7 @@ Every stage of the pipeline is engineered for throughput: a full composition ser
 
 **Result on a representative multi-composition NAC dataset** (9 compositions, thousands of directional sticks each): the two-dopant matrix figure dropped from **~100 s to ~5 s (~20×)** and the multi-spectrum waterfall from **~100 s to ~7 s (~14×)** — the broadening is bit-identical to the sequential version and the figures pixel-identical, so speed is gained with no change to the physics or the output.
 
-The knobs are explicit and predictable:
+Use the following options to control parallel execution and figure rendering:
 
 ```bash
 # Broadening / BEC reads / NAC directions in parallel (auto = min(#units, cores))
@@ -38,7 +38,7 @@ python compare_raman_matrix.py --formats svg png   # vector + raster matrix outp
 
 ---
 
-## Improvements Over the Original
+## Differences from Upstream RASCBEC
 
 | Feature | Original | This Fork |
 | --- | --- | --- |
@@ -58,17 +58,17 @@ python compare_raman_matrix.py --formats svg png   # vector + raster matrix outp
 | Plot titles | None | Auto-generated two-line title: bold mathtext formula (e.g. `Na₃₋₂ₓ₋ᵧCaₓPS₄₋ᵧClᵧ` + `x=…, y=…` legend) / run parameters (E, FWHM, T) |
 | Plot generation | Not included | Integrated via `plot_raman.py` (Lorentzian broadening, prominence-based peak labels with irreps, two-line auto title) |
 | Comparison plots | Not included | `compare_raman.py` — waterfall / overlaid, absolute or normalised, shared physical model; `compare_raman_matrix.py` — two-dopant composition matrix (`x` × `y` grid of shared-scale panels) |
-| NAC multi-direction | Not included | `RASCBEC_phonopy.py` auto-detects NAC setups (`nac_directions.json` or `dirNN/direction.conf` folders), validates the complete Lebedev rule (any `scipy.integrate.lebedev_rule` order — order 3 = 6 directions up to order 15 = 86; weights `1/21, 4/105, 9/280` for the order-7 default), and emits Lebedev-weighted directional sticks with a JSON provenance audit file. Setups are scaffolded by `gen_nac.py`, which is the single source of truth for the shared quadrature |
+| NAC multi-direction | Not included | `RASCBEC_phonopy.py` auto-detects NAC setups (`nac_directions.json` or `dirNN/direction.conf` folders), validates the complete Lebedev rule (any `scipy.integrate.lebedev_rule` order — order 3 = 6 directions up to order 15 = 86; weights `1/21, 4/105, 9/280` for the order-7 default), and emits Lebedev-weighted directional sticks with a JSON provenance audit file. Setups are scaffolded by `gen_nac.py`, which defines the shared quadrature |
 | CLI arguments | None | `--E`, `--gamma` (THz), `--temp`, `--laser-wl`, `--freq-min/max`, `--phonon-yaml`, `--irreps`, `--bas`, `--dops`, `--no-plot`, `--out-csv/png`, … |
 | Code structure | Single monolithic script | Modular functions (BEC reader, derivative builder, activity calculator, writer) shared across both phonon variants; common plotting primitives in `plot_raman.py` |
 
 ---
 
-## `rotate.py` — Fixes vs. Original
+## Changes to `rotate.py`
 
 The following two bugs were fixed relative to the upstream `rotate.py` (authored by Rui Zhang, 2024-11-06):
 
-### Fix 1 — Incorrect rotation algebra (shearing bug)
+### Fix 1 — Rotation convention for POSCAR lattice vectors
 
 **Original:**
 
@@ -88,11 +88,11 @@ This leaves fractional coordinates invariant and correctly rotates every lattice
 
 ---
 
-### Fix 2 — INCAR, KPOINTS, POTCAR, and *.sbatch auto-copy
+### Fix 2 — Automatic copying of VASP inputs and job scripts
 
 **Original:** Only writes POSCARs; user must manually copy all other VASP input files into each subdirectory.
 
-**Fix:** The corrected `rotate.py` automatically copies `INCAR`, `KPOINTS`, `POTCAR`, and any `*.sbatch` job-submission scripts (auto- discovered from the working directory or supplied explicitly) into all 8 subdirectories. Flags available:
+**Fix:** The corrected `rotate.py` automatically copies `INCAR`, `KPOINTS`, `POTCAR`, and any `*.sbatch` job-submission scripts (automatically detected from the working directory or supplied explicitly) into all 8 subdirectories. Available options:
 
 | Flag | Behavior |
 | --- | --- |
@@ -142,9 +142,9 @@ Both RASCBEC scripts derive the chemistry metadata (formula, dopant fractions, f
 
 `gen_nac.py` (run from a `<NN>_<token>phon/<composition>` directory, e.g. `Project/04_phon/<composition>` or `Project/09_rephon/<composition>`) scaffolds one self-contained phonopy project per NAC direction under the next stage `Project/<NN+1>_<token>rascbec*/<composition>/` (the `<token>` — empty for `04_phon`, `re` for `09_rephon` — is carried across stages, so `09_rephon` → `10_rerascbec`). An existing `<NN+1>_<token>rascbec*` sibling is used when present; otherwise the exact name is created. It writes the `nac_directions.json` manifest and runs the independent per-direction phonopy jobs in parallel (`--jobs`; auto = min(#directions, CPU count)).
 
-> **Prerequisite — a `BORN` file per composition.** NAC (the LO/TO non-analytic correction) needs the Born effective charges, so phonopy must be given a `BORN` file alongside `POSCAR` and `FORCE_CONSTANTS`. `gen_nac.py` takes `BORN` from the current `<NN>_<token>phon/<composition>` directory, falling back to the previous stage `Project/<NN-1>_<token>bec*/<composition>/BORN` (e.g. `03_bec` for `04_phon`, `08_rebec` for `09_rephon`) if not found (it hard-fails if neither is present). That `BORN` file comes from a **VASP LEPSILON calculation**: run a ground-state static calculation with `LEPSILON = .TRUE.` and keep the resulting `BORN` file in one of those two places. (The 8 finite-field BEC derivatives computed by the RASCBEC scripts are a separate input — read from the `OUTCAR`s — and are *not* the `BORN` file phonopy needs.)
+> **Prerequisite — a `BORN` file per composition.** NAC (the LO/TO non-analytic correction) needs the Born effective charges, so phonopy must be given a `BORN` file alongside `POSCAR` and `FORCE_CONSTANTS`. `gen_nac.py` takes `BORN` from the current `<NN>_<token>phon/<composition>` directory, falling back to the previous stage `Project/<NN-1>_<token>bec*/<composition>/BORN` (e.g. `03_bec` for `04_phon`, `08_rebec` for `09_rephon`) if not found (the script stops with an error if neither file is present). That `BORN` file comes from a **VASP LEPSILON calculation**: run a ground-state static calculation with `LEPSILON = .TRUE.` and keep the resulting `BORN` file in one of those two places. (The 8 finite-field BEC derivatives computed by the RASCBEC scripts are a separate input — read from the `OUTCAR`s — and are *not* the `BORN` file phonopy needs.)
 
-Every run *rewrites* the target to hold exactly the requested set of directions: it (re)writes the manifest, re-runs every direction from scratch, and removes any stale `dirNN` folders left over from a previous run with a different `--lebedev-order` (e.g. `dir15` … `dir26` when switching from order 7 to order 5) — so the target always matches the current inputs and settings, with nothing extra left behind.
+Every run *rewrites* the target to hold exactly the requested set of directions: it (re)writes the manifest, re-runs every direction from scratch, and removes any stale `dirNN` folders left over from a previous run with a different `--lebedev-order` (e.g. `dir15` … `dir26` when switching from order 7 to order 5) — so the target always matches the current inputs and settings, without retaining stale direction directories.
 
 The quadrature order is user-selectable (`--lebedev-order`), from odd integers 3 up to 15 (the exact list and point counts live in `gen_nac.py`'s `ORDER_TO_POINT_COUNT`):
 
@@ -161,9 +161,9 @@ The quadrature order is user-selectable (`--lebedev-order`), from odd integers 3
 
 Order 15 (86 dirs) is the cap: it keeps every direction folder two-digit (`dir01` … `dir86`). Higher orders (17 → 110 dirs, 19 → 146 dirs, …) would push folder names to three digits and add little value for a weighted spherical average.
 
-`gen_nac.py` is also the **single source of truth for the NAC quadrature**:
+`gen_nac.py` is also the **shared definition of the NAC quadrature**:
 `RASCBEC_phonopy.py` imports `lebedev_points` / `lebedev_subset` /
-`ORDER_TO_POINT_COUNT` / `POINT_COUNT_TO_ORDER` from it, so the manifest weights and the weights the consumer validates against can never drift apart (both come from `scipy.integrate.lebedev_rule`).
+`ORDER_TO_POINT_COUNT` / `POINT_COUNT_TO_ORDER` from it, so the manifest weights and the weights the consumer validates against are derived from the same implementation (both come from `scipy.integrate.lebedev_rule`).
 
 ```bash
 python gen_nac.py                          # order 7 (26 dirs), auto parallelism
@@ -171,7 +171,7 @@ python gen_nac.py --lebedev-order 5        # order 5 (14 dirs)
 python gen_nac.py --lebedev-order 15       # highest rule (86 dirs)
 ```
 
-### Consuming the direction runs — `RASCBEC_phonopy.py`
+### Reading the directional phonon outputs — `RASCBEC_phonopy.py`
 
 Run `RASCBEC_phonopy.py` with no arguments and it looks for one of:
 
@@ -179,7 +179,7 @@ Run `RASCBEC_phonopy.py` with no arguments and it looks for one of:
 - sibling folders named `dir01` … `dirNN`, each containing a `direction.conf`
   (with `NAC = .TRUE.` and `Q_DIRECTION`) and a `qpoints.yaml`.
 
-If neither is found, the script transparently falls back to the original single-`qpoints.yaml` mode (`--input-mode auto` is the default).
+If neither is found, the script uses the original single-`qpoints.yaml` mode (`--input-mode auto` is the default).
 
 The multi-mode path enforces, before any output is written:
 
@@ -187,7 +187,7 @@ The multi-mode path enforces, before any output is written:
 - the **quadrature weights** for that order (e.g. `1/21`, `4/105`, `9/280` for order 7) and a unit sum;
 - manifest / `direction.conf` / Cartesian **direction agreement**, plus POSCAR ↔ manifest lattice/symbol/position consistency.
 
-`--lebedev-order` lets you re-weight a *subset* of the computed directions to a lower order (e.g. `--lebedev-order 5` uses the 14 order-5 directions from order-7 data); a higher order than the data errors out (no silent fallback).
+`--lebedev-order` lets you re-weight a *subset* of the computed directions to a lower order (e.g. `--lebedev-order 5` uses the 14 order-5 directions from order-7 data); requesting an order higher than the available data produces an error.
 
 Per direction, Gamma-point eigenvectors are validated (unit norm, real-valued), rigid translations are rejected by mass-weighted overlap (`--translation-overlap`, default 0.95), and frequencies below `--nac-min-thz` (default 0.1 THz) are dropped — both recorded in the provenance file. Activities are computed once with the shared RASCBEC routine and **weighted by the Lebedev weights before CSV output**; the CSV rows are directional sticks, not unique modes (declared in the header via `# Phonon_treatment: NAC_Lebedev_order<order>`, e.g. `NAC_Lebedev_order7`).
 
@@ -246,6 +246,7 @@ RASCBEC/
 ├── mesh_to_eigfreq.py       - Legacy: convert mesh.yaml -> .dat (no longer needed)
 └── Example/                 - Upstream GeO2 example inputs and reference outputs
 ```
+
 The [`Example/`](Example/) directory contains the original GeO₂ example from upstream RASCBEC. It documents the legacy workflow, which uses preprocessed frequency and eigenvector files. For direct phonopy YAML input, directional NAC averaging, and composition-series plots, follow the instructions in this README.
 
 > `RASCBEC_phonopy.py` and `RASCBEC_VASP.py` (uppercase) are the scripts in this fork: the phonopy-YAML path (with the NAC multi-direction mode) and the VASP-DFPT path (single-direction) respectively.
@@ -258,7 +259,7 @@ The [`Example/`](Example/) directory contains the original GeO₂ example from u
 
 ## Workflow
 
-### 1 - Rotate POSCAR
+### 1. Rotate POSCAR
 
 ```bash
 python rotate.py
@@ -275,7 +276,7 @@ Creates all 8 subdirectories with the correct POSCAR in each:
 
 Place the appropriate INCAR, KPOINTS, and POTCAR in each subdirectory (INCAR should set `EFIELD_PEAD`, `LCALCEPS = .TRUE.`; sign of the field is controlled per subdirectory in the INCAR, not the POSCAR).
 
-### 2 - Run 8 BEC Calculations
+### 2. Run 8 BEC Calculations
 
 After VASP finishes, your working directory should look like:
 
@@ -294,7 +295,7 @@ After VASP finishes, your working directory should look like:
 └── mz/OUTCAR             — E-field along −z
 ```
 
-#### ⚠️ EFIELD_PEAD sign convention for inactive components
+#### `EFIELD_PEAD` sign convention for inactive components
 
 RASCBEC builds ∂Z\*/∂E via central differences between + and − runs (e.g., `./x` vs `./mx`). For these differences to correctly isolate the intended field direction, the **inactive** EFIELD_PEAD components must be **identical** in the + and − runs so they cancel in the subtraction.
 
@@ -318,9 +319,9 @@ RASCBEC builds ∂Z\*/∂E via central differences between + and − runs (e.g.,
 >
 > **Speed (smaller stray field → easier SCF).** A homogeneous `EFIELD` tilts the periodic potential, and the *magnitude* of the total applied field is what slows the SCF: a larger stray field distorts the electronic ground state more, so the mixing needs more iterations to converge. Writing `0` triggers the reset to `+0.01`, so the field actually applied in that inactive direction is `0.01` — two orders of magnitude larger than the `1E-4` you could have set explicitly. Keeping the inactive components at their true minimum (`1E-4`) therefore reduces the total stray field and eases SCF convergence, shortening the 6/8 runs whose inactive components would otherwise be reset.
 >
-> **Sign rule.** Use `+δ` (e.g. `+1E-4`) in **both** the + and − runs for every inactive component. Using `−δ` in the negative-field run introduces a contamination term of order δ/E in the off-diagonal BEC derivatives (~1.4% for δ=1e-4 and E≈0.005 eV/Å). It does not cause catastrophic error but is avoidable.
+> **Sign rule.** Use `+δ` (e.g. `+1E-4`) in **both** the + and − runs for every inactive component. Using `−δ` in the negative-field run introduces a contamination term of order δ/E in the off-diagonal BEC derivatives (~1.4% for δ=1e-4 and E≈0.005 eV/Å). Keeping the signs the same avoids this error.
 
-### 3 - Generate Phonopy YAML Files  *(phonopy path only)*
+### 3. Generate Phonopy YAML Files  *(phonopy path only)*
 
 `RASCBEC_phonopy.py` reads the phonopy YAML files directly — no intermediate conversion step is needed. Generate `qpoints.yaml` and `irreps.yaml` in your working directory:
 
@@ -341,7 +342,7 @@ phonopy --irreps="0 0 0"           # generates irreps.yaml
 
 Skip this step entirely if you are using `RASCBEC_VASP.py`.
 
-### 4 - Compute Raman Activities
+### 4. Compute Raman Activities
 
 **Phonopy eigenvectors** (frequencies in THz, un-mass-normalised):
 
@@ -389,11 +390,11 @@ Na3PS4_Ca01-Cl06_E0.02.csv        # Ca+Cl co-doped
 Li0.31La0.56TiO3_E0.02.csv        # LLTO with --bas Ti
 ```
 
-### 5 - Plot a Single Spectrum
+### 5. Plot a Single Spectrum
 
 `plot_raman.py` is called automatically by both RASCBEC scripts but can
-also be run standalone (it auto-resolves the single CSV in the current
-directory):
+also be run directly. If the current directory contains a single CSV,
+the script selects it automatically:
 
 ```bash
 python plot_raman.py                                  # uses the single CSV in cwd
@@ -407,9 +408,9 @@ python plot_raman.py --dat Na3PS4_Ca01-Cl06_E0.02.csv --dpi 300  # faster raster
 
 By default the plot shows the physical **Stokes scattered intensity** `I(ν,T) ∝ (ν_L−ν)⁴/ν·[n(ν,T)+1]·A_s` at 300 K, 632.8 nm — use `--raw-act` for the unweighted Raman activity S(ν).
 
-> **Rendering speed.** The stick spectrum is drawn as a single vectorized collection (not one line per mode), which keeps rendering fast even for large multi-thousand-mode outputs. If you still want it faster or a print-ready vector figure, use `--vector` (SVG) or `--dpi 300` — both render quicker than the default 600-dpi PNG and are preferred for publication.
+> **Rendering speed.** The stick spectrum is drawn as a single vectorized collection (not one line per mode), which keeps rendering fast even for large multi-thousand-mode outputs. For faster rendering or a publication-ready vector figure, use `--vector` (SVG) or `--dpi 300` — both render quicker than the default 600-dpi PNG and are preferred for publication.
 
-### 6 - Compare Multiple Compositions
+### 6. Compare Multiple Compositions
 
 **`compare_raman.py`** — waterfall or overlaid traces of arbitrary CSVs:
 
@@ -439,7 +440,7 @@ python compare_raman.py raman_*.csv --offset 1.2 --labels "Undoped" "Ca-doped" "
 **`compare_raman_matrix.py`** — two-dopant composition matrix:
 arranges the CSV files into a categorical `x_dopant` × `y_dopant` grid of shared-scale panels (e.g. `x_Ca` vs `y_Cl`), mirroring the published two-dopant composition-matrix figures.
 
-**Default workflow — run from the data folder.** The expected layout is one subfolder per composition (e.g. `Ca00-Cl00/`, `Ca12-Cl06/`, …), each holding that composition's NAC CSV. `compare_raman_matrix.py` auto-discovers these folders from the current directory, picks one canonical CSV per folder (preferring `*_NAC.csv` that matches the folder tag), and writes the figure to `./compare/` — no input flags needed. Distractor folders (`O/`, `compare/`, …) and loose top-level CSVs are ignored:
+**Default workflow — run from the data folder.** The expected layout is one subfolder per composition (e.g. `Ca00-Cl00/`, `Ca12-Cl06/`, …), each holding that composition's NAC CSV. `compare_raman_matrix.py` auto-discovers these folders from the current directory, picks one canonical CSV per folder (preferring `*_NAC.csv` that matches the folder tag), and writes the figure to `./compare/` — no input flags needed. Unrelated folders (`O/`, `compare/`, …) and loose top-level CSVs are ignored:
 
 ```bash
 cd 05_rascbec
@@ -451,7 +452,7 @@ compare_raman_matrix.py --x-dopant Y --y-dopant Ga        # custom dopant axes
 compare_raman_matrix.py --formats png pdf svg --export-data
 ```
 
-To point at a folder other than the cwd, or to supply an explicit file list,
+To select a directory other than the current one or provide an explicit file list,
 use `--matrix-root DIR` or the positional `files` / `--dir` / `--pattern`
 options — those always take precedence over the auto-detection:
 
@@ -460,7 +461,7 @@ compare_raman_matrix.py --matrix-root /path/to/05_rascbec --norm global
 compare_raman_matrix.py Ca00-Cl00/*.csv Ca06-Cl06/*.csv --reference pristine.csv   # explicit files + pristine overlay
 ```
 
-Composition levels are read from the `File_Label` / CSV metadata (e.g. `Ca01-Cl06`); levels missing from the input set are drawn as "Not calculated" cells, and duplicate cells abort with an error. Grouping can be forced to exact numerical metadata with `--group-by metadata` when filename tags do not uniquely identify intended sample levels.
+Composition levels are read from the `File_Label` / CSV metadata (e.g. `Ca01-Cl06`); levels missing from the input set are drawn as "Not calculated" cells, and duplicate cells cause the script to stop with an error. Grouping can be forced to exact numerical metadata with `--group-by metadata` when filename tags do not uniquely identify intended sample levels.
 
 The figure is written next to the inputs (override with `--out`); `--vector` writes `.svg` instead. The filename encodes the formula, physical mode (`stokes` by default, `activity` for `--raw-act`), and normalisation mode (`enorm` per-spectrum, `gnorm` global, `abs` absolute):
 
@@ -471,7 +472,7 @@ compare_Na3PS4_stokes_abs.png     # absolute overlaid
 compare_Na3PS4_activity_enorm.png # raw Raman activity S(nu), per-spectrum
 ```
 
-### 7 - NAC Multi-Direction Workflow *(phonopy path only)*
+### 7. NAC Multi-Direction Workflow *(phonopy path only)*
 
 The steps above compute a **single** Gamma-point spectrum. For the spherically-averaged NAC spectrum (non-analytic-corrected phonons sampled over a Lebedev-Laikov rule), replace step 3's single YAML with a set of per-direction runs. `RASCBEC_VASP.py` does **not** support this path.
 
@@ -742,9 +743,9 @@ where `E_gap` is the DFT bandgap (eV), `N_k` is the number of k-points along the
 
 ---
 
-## Original Example: Rutile GeO₂
+## Upstream Reference Example: Rutile GeO₂
 
-Input files are in the `Example/` folder (POSCAR, the 8 OUTCARs under `OUTCAR*`, and the flat VASP DFPT exports `freqs_vasp.dat` / `eigvecs_vasp.dat`). To run, assemble the expected layout and pass the field magnitude explicitly (the example OUTCARs contain a single EFIELD_PEAD entry):
+The upstream `Example/` directory provides a `POSCAR`, eight `OUTCAR*` files, and the VASP DFPT exports `freqs_vasp.dat` and `eigvecs_vasp.dat`. To run these inputs with the fork’s VASP script, arrange the `OUTCAR` files in the expected subdirectories and specify the field magnitude explicitly. Each example `OUTCAR` contains a single `EFIELD_PEAD` entry:
 
 ```bash
 cd Example
@@ -753,7 +754,7 @@ for d in 1 m1 x mx y my z mz; do mkdir -p $d && cp OUTCAR$d $d/OUTCAR; done
 python ../RASCBEC_VASP.py --E 0.1          # uses VASP DFPT eigenvectors directly
 ```
 
-Expected outputs (chemistry-based names, E supplied):
+Expected output files for the supplied field magnitude:
 
 ```bash
 GeO2_E0.1.csv
@@ -768,7 +769,7 @@ Reference activities for cross-checking are in `Example/raman_vasp.dat` (VASP pa
 
 ## Citation
 
-If you use this software, please cite the original RASCBEC paper:
+Please cite the original RASCBEC paper for the underlying method:
 
 ```text
 Zhang, Rui, et al. "RASCBEC: Raman spectroscopy calculation via born effective charge." Computer Physics Communications 307 (2025): 109425.
