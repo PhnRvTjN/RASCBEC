@@ -244,8 +244,9 @@ RASCBEC/
 ├── compare_raman_matrix.py  - Two-dopant composition matrix (x × y grid of shared-scale panels)
 ├── qpoints_to_eigfreq.py    - Legacy: convert qpoints.yaml -> .dat (no longer needed)
 ├── mesh_to_eigfreq.py       - Legacy: convert mesh.yaml -> .dat (no longer needed)
-└── Example/                 - GeO2 rutile example inputs and reference outputs
+└── Example/                 - Upstream GeO2 example inputs and reference outputs
 ```
+The [`Example/`](Example/) directory contains the original GeO₂ example from upstream RASCBEC. It documents the legacy workflow, which uses preprocessed frequency and eigenvector files. For direct phonopy YAML input, directional NAC averaging, and composition-series plots, follow the instructions in this README.
 
 > `RASCBEC_phonopy.py` and `RASCBEC_VASP.py` (uppercase) are the scripts in this fork: the phonopy-YAML path (with the NAC multi-direction mode) and the VASP-DFPT path (single-direction) respectively.
 >
