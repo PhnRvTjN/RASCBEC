@@ -4,7 +4,7 @@ message: >-
   release and the original RASCBEC method paper by Zhang et al.
   (doi:10.1016/j.cpc.2024.109425).
 type: software
-title: "RASCBEC workflow extensions for directional and composition-resolved Raman simulations"
+title: "RASCBEC: A Fork for Extended Raman Workflows"
 authors:
   - family-names: "Nunna"
     given-names: "Phani Ravi Teja"
