@@ -1,11 +1,12 @@
-cff-version: 1.2.0
-message: "If you use this software, please cite it as below."
+cff-version: "1.2.0"
+message: >-
+  If you use the workflow extensions in this fork, please cite this software
+  release and the original RASCBEC method paper by Zhang et al.
+  (doi:10.1016/j.cpc.2024.109425).
+type: software
+title: "RASCBEC workflow extensions for directional and composition-resolved Raman simulations"
 authors:
-- family-names: "Zhang"
-  given-names: "Rui"
-  orcid: "https://orcid.org/0000-0001-8095-483X"
-title: "RASCBEC"
-version: 1.0.0
-doi: 10.5281/zenodo.1234
-date-released: 2024-11-06
-url: "https://github.com/rruuiizz/RASCBEC"
+  - family-names: "Nunna"
+    given-names: "Phani Ravi Teja"
+version: "0.4.0"
+repository-code: "https://github.com/PhnRvTjN/RASCBEC"
