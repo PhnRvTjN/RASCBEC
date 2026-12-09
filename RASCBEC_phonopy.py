@@ -2,47 +2,15 @@
 # -*- coding: utf-8 -*-
 
 r"""
-Title: Calculation of Raman Activities from VASP and Phonopy Output Files
+RASCBEC_phonopy.py — calculation of Raman activities from VASP + phonopy
+output using the RASCBEC method (the primary / most-capable variant in this
+repo). This is a self-contained reference for the script.
 
-Reads VASP/phonopy output and computes the Raman (Placzek) activity of each
-Gamma-point phonon mode via the RASCBEC method -- the born-effective-charge
-(BEC) field-derivative response convolved with the phonon eigenvectors.
-Two input modes are supported, selected automatically:
+Authorship:
+  Original author: Rui Zhang — RASCBEC method and original script.
+  Modifications:   Phani Ravi Teja Nunna — refactor and enhancements (see history).
 
-  * Single mode -- a phonopy YAML at Gamma (qpoints.yaml, or mesh.yaml +
-    irreps.yaml) together with the eight finite-field OUTCAR BEC files.
-  * NAC multi-direction mode -- when nac_directions.json or dirXX/
-    direction.conf folders are present, the script instead performs a
-    Lebedev-Laikov quadrature (any scipy.integrate.lebedev_rule order,
-    3 -> 6 points up to 15 -> 86 points) over the directional eigensystems
-    and writes a weighted spherical average. NAC outputs carry the automatic
-    _NAC suffix. No installer is required.
-
-Authors:
-  Rui Zhang               -- original RASCBEC method and script
-  Phani Ravi Teja Nunna   -- refactor and enhancements
-
-Capabilities (beyond the original single-file tool):
-  * Auto atomic-mass lookup via pymatgen (no manual mass table)
-  * Variable mode count -- imaginary and acoustic modes filtered
-  * Subdirectory OUTCAR layout (./1/OUTCAR, ./m1/OUTCAR, ...)
-  * Chemistry-based output filenames derived from the POSCAR composition
-  * CSV metadata header (formula, dopants, file label, E-field)
-  * Plot output with an auto-generated informative title
-  * Direct phonopy YAML input (qpoints.yaml, or mesh.yaml + irreps.yaml)
-  * Phonon-mode symmetry labels (irreps) in the CSV and plot
-  * Temperature / laser-wavelength Stokes-intensity options (--temp, --laser-wl)
-  * Basis-group and dopant roles (--bas, --dops) with base-formula reconstruction
-  * Vectorised Raman-activity loop (numpy einsum)
-  * Reverse-scan OUTCAR BEC reader
-  * NAC multi-direction mode with Lebedev-Laikov quadrature and weighted
-    spherical averaging, C-accelerated YAML parsing (CSafeLoader, ~6x faster),
-    and a process-parallel direction loop (--jobs) with parallel BEC reads
-  * --lebedev-order: run a lower-order rule on the subset of the computed
-    directions (e.g. order 5 = 14 points from 26-point order-7 data); a
-    higher order than the data errors out (no silent fallback). Full rule
-    range supported (order 3 -> 6 points up to 15 -> 86 points, via scipy).
-  * Existing output files are always overwritten (no flag required)
+License: GNU GENERAL PUBLIC LICENSE (GPL)
 
 Date:
   2025-04-28  original (Rui Zhang)
@@ -58,16 +26,122 @@ Date:
               parallel BEC reads, scipy-backed Lebedev-Laikov rule (order
               3/5/7/9), --lebedev-order subset selection, always-overwrite
               outputs
-
-License: GNU GENERAL PUBLIC LICENSE
+  2026-12-08  docstring rewritten as a self-contained reference; added
+              --help-ref flag
 
 Cite: Zhang, Rui, et al. "RASCBEC: Raman spectroscopy calculation
 via born effective charge." Computer Physics Communications 307 (2025): 109425
 
-Description:
-Computes the Raman activity per phonon mode from VASP and phonopy output
-using the RASCBEC method.
+================================================================================
+1. WHAT IT DOES
+================================================================================
+Computes the Raman (Placzek) activity of each Gamma-point phonon mode via the
+RASCBEC method — the born-effective-charge (BEC) field-derivative response
+convolved with the phonon eigenvectors — then writes a CSV and (optionally) a
+plot. Two input modes are supported, selected automatically (--input-mode):
 
+  * Single mode — a phonopy YAML at Gamma (qpoints.yaml, or mesh.yaml +
+    irreps.yaml) together with the eight finite-field OUTCAR BEC files.
+  * NAC multi-direction mode — when nac_directions.json or dirXX/
+    direction.conf folders are present, the script instead performs a
+    Lebedev-Laikov quadrature (any scipy.integrate.lebedev_rule order, 3 -> 6
+    points up to 15 -> 86 points) over the directional eigensystems and writes
+    a weighted spherical average. NAC outputs carry the automatic _NAC suffix.
+    No installer is required.
+
+================================================================================
+2. QUICK START
+================================================================================
+    # All defaults (single-mode Gamma)
+    python RASCBEC_phonopy.py
+
+    # Force the E-field and broaden the spectrum
+    python RASCBEC_phonopy.py --E 0.02 --gamma 0.2
+
+    # Use a mesh.yaml input and a specific irreps file
+    python RASCBEC_phonopy.py --phonon-yaml mesh.yaml
+    python RASCBEC_phonopy.py --irreps irreps.yaml
+
+    # CSV only (no plot), custom x-window
+    python RASCBEC_phonopy.py --no-plot
+    python RASCBEC_phonopy.py --freq-min 50 --freq-max 600
+
+    # Doped LLTO: normalise to Ti+Ga, declare dopants explicitly
+    python RASCBEC_phonopy.py --bas Ti+Ga --dops Y Ga        # Ti+Ga = 1
+    python RASCBEC_phonopy.py --dops None                     # declare NO dopants (keep Li as host)
+
+    # NAC multi-direction: cap parallelism, select a lower quadrature order
+    python RASCBEC_phonopy.py --jobs 8
+    python RASCBEC_phonopy.py --lebedev-order 5              # order-5 rule (14 pts) from order-7 data
+
+    python RASCBEC_phonopy.py --help
+    python RASCBEC_phonopy.py --help-ref                     # full self-contained reference
+    (existing output files are always overwritten -- no flag required)
+
+================================================================================
+3. PHYSICAL MODEL / METHODOLOGY
+================================================================================
+The RASCBEC method evaluates the derivative of the Born effective charge
+dZ*/dE from the eight finite-field OUTCAR runs, builds the field-derivative
+response tensor, and convolves it with the phonon eigenvectors to obtain the
+isotropic Raman (Placzek) activity per mode.
+
+VASP specifics (identical to RASCBEC_VASP.py for the physics):
+  * phonon frequencies arrive already in cm-1 (no THz conversion of the data;
+    --gamma is expressed in THz and converted internally via THZCM1),
+  * eigenvectors are already mass-normalised (no /sqrt(mass) step),
+  * Lorentzian broadening with FWHM --gamma (default 0.25 THz).
+
+Stokes conversion (--temp, --laser-wl) and plotting reuse the shared
+plot_raman library, so the spectra are comparable to compare_raman.py and to
+experiment. NAC mode: for non-centrosymmetric (polar) cells the Raman
+response is anisotropic in q; the Lebedev-Laikov quadrature samples the
+directional eigensystems and the weighted spherical average restores the
+isotropic powder activity (see gen_nac.py for the scaffolder).
+
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+PHYSICS / FIELD
+  --E V            EFIELD_PEAD magnitude (eV/Å). [auto-read from ./1/OUTCAR]
+  --gamma THZ      Lorentzian FWHM. [0.25]
+  --temp T         Temperature (K) for the Bose-Einstein factor. [300.0]
+  --laser-wl NM    Excitation laser wavelength (nm). [632.8]
+  --freq-min V     Lower x-axis limit (cm^-1). [0.0]
+  --freq-max V     Upper x-axis limit (cm^-1). [auto]
+
+INPUT / MODE
+  --phonon-yaml F  phonopy Gamma YAML (qpoints.yaml or mesh.yaml). [qpoints.yaml]
+  --irreps F       phonopy irreps.yaml (symmetry labels). [irreps.yaml]
+  --input-mode {auto,single,multi}  auto: NAC manifest/dir folders first. [auto]
+  --directions-json F  Override the nac_directions.json path. [auto-discover]
+
+DOPANT ROLES
+  --bas SPEC       Basis species (or + joined group) as the concentration
+                   reference; normalised to 1 and sets the dopant x denominator
+                   (x = n_dop / n_bas). [least-abundant host]
+  --dops SPEC...   Explicit dopant list. 'None' declares NO dopants (LLTO). [auto]
+
+OUTPUT
+  --no-plot        Write CSV only, skip the plot.
+  --no-sticks      Omit the stick spectrum from the plot.
+  --n-labels N     Number of peak labels on the plot. [10]
+  --out-csv F      Output CSV path. [<chem>_E<E>.csv]
+  --out-png F      Output PNG path. [<chem>_E<E>.png]
+
+NAC MODE
+  --nac-min-thz    Multi-mode minimum retained frequency (THz). [0.1]
+  --translation-overlap  Rigid-translation exclusion threshold. [0.95]
+  --lebedev-order  Lebedev-Laikov order (3=6..15=86 pts). [auto from dir count]
+
+PERFORMANCE
+  --jobs N         Workers for the NAC direction loop (processes) and BEC reads.
+                   [auto; 1 = sequential]
+  --help-ref       Print the full self-contained reference and exit.
+
+================================================================================
+5. REQUIRED FILES, OUTPUT, DOPANT ROLES, BASE FORMULA
+================================================================================
 Required files (in the working directory):
   POSCAR             -- structure file
   ./1/OUTCAR         -- BEC, E-field along unrotated +
@@ -90,30 +164,29 @@ Output naming (chemistry-based, derived from POSCAR; no directory tags):
   Ca+Cl co-doped Na3PS4   -> Na3PS4_Ca01-Cl06_E0.02.csv
 
 Dopant roles (--bas / --dops)
------------------------------
-Explicit --bas / --dops values take precedence over automatic inference
-(dopants = species below 5 % of the supercell atoms, DOPANT_THRESHOLD).
-When --bas is given, it defines the host-formula normalization AND the
-denominator for the dopant x-values (x = n_dopant / n_bas), e.g.
-Li5La9Ti16O48 --bas Ti -> Li0.31La0.56TiO3. When omitted, the
-least-abundant host species is used as the reference.
-
---bas may also be a `+`-joined group of species (e.g. --bas Ti+Ga). The
-group's member counts are summed into a single reference, so the group is
-normalized to one and may include dopant species. For doped LLTO this
-normalizes the formula so Ti + Ga = 1 (e.g. Li60La90Ti150O360 with
---bas Ti+Ga -> Li0.38La0.56Ti0.94O2.25, dopant x-values reported
-per 160 Ti+Ga sites).
+  Explicit --bas / --dops take precedence over automatic inference (dopants =
+  species below 5 % of the supercell atoms, DOPANT_THRESHOLD). --dops is a full
+  role override: `--dops None` (or none) declares NO dopants (auto-inference is
+  bypassed, every species becomes host -- e.g. keep Li as a host in LLTO);
+  `--dops <Species> ...` declares exactly which are dopants; omit --dops to let
+  auto-inference run. When --bas is given it defines the host-formula
+  normalization AND the denominator for the dopant x-values
+  (x = n_dopant / n_bas), e.g. Li5La9Ti16O48 --bas Ti -> Li0.31La0.56TiO3.
+  When omitted, the least-abundant host species is used as the reference.
+  --bas may also be a `+`-joined group (e.g. --bas Ti+Ga): the member counts are
+  summed into a single reference, so the group is normalised to one and may
+  include dopant species. For doped LLTO this normalises so Ti + Ga = 1
+  (e.g. Li60La90Ti150O360 --bas Ti+Ga -> Li0.38La0.56Ti0.94O2.25, dopant
+  x-values reported per 160 Ti+Ga sites).
 
 Base (undoped) formula
------------------------
-The stored / `# Formula` value is the BASE host composition, not the raw
-doped host-only count. The supercell contains only the host atoms that were
-NOT displaced, so the base is recovered by adding back the atoms each dopant
-took (or added) at every host element (see DOPANT_SUBSTITUTIONS), then
-normalizing to the basis reference. E.g. a Ca-doped Na3PS4 supercell whose
-doped host counts are Na20P8S30 (Ca=1, Cl=2) is reported as the base
-Na3PS4, not Na2.5P1S3.75.
+  The stored / `# Formula` value is the BASE host composition, not the raw
+  doped host-only count. The supercell contains only the host atoms that were
+  NOT displaced, so the base is recovered by adding back the atoms each dopant
+  took (or added) at every host element (see DOPANT_SUBSTITUTIONS), then
+  normalising to the basis reference. E.g. a Ca-doped Na3PS4 supercell whose
+  doped host counts are Na20P8S30 (Ca=1, Cl=2) is reported as the base Na3PS4,
+  not Na2.5P1S3.75.
 
 CSV metadata header (parsed by compare_raman.py & plot_raman.py):
   # Formula: Na3PS4
@@ -125,23 +198,22 @@ CSV metadata header (parsed by compare_raman.py & plot_raman.py):
   ...
 
 Dependencies:
-  argparse, pathlib, numpy, yaml, pymatgen, plot_raman
+  argparse, pathlib, re, os, numpy, yaml, pymatgen, plot_raman, gen_nac
   (scipy for NAC multi-direction mode: scipy.integrate.lebedev_rule)
 
-Usage:
-  python RASCBEC_phonopy.py                                # all defaults
-  python RASCBEC_phonopy.py --E 0.02 --gamma 0.2
-  python RASCBEC_phonopy.py --phonon-yaml mesh.yaml
-  python RASCBEC_phonopy.py --irreps irreps.yaml
-  python RASCBEC_phonopy.py --no-plot
-  python RASCBEC_phonopy.py --freq-min 50 --freq-max 600
-  python RASCBEC_phonopy.py --bas Ti+Ga --dops Y Ga        # doped LLTO, Ti+Ga = 1
-  python RASCBEC_phonopy.py --jobs 8                       # cap NAC parallelism at 8 workers
-  python RASCBEC_phonopy.py --lebedev-order 5              # NAC: order-5 rule (14 pts); from
-                                                           #   order-7 data this uses the 14
-                                                           #   order-5 directions and reweights
-  python RASCBEC_phonopy.py --help
-  (existing output files are always overwritten -- no flag required)
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"The Raman (Placzek) activity of each Gamma-point phonon mode was computed
+using the RASCBEC workflow: the derivative of the Born effective charge was
+evaluated from a finite-electric-field difference of DFT (VASP) runs along the
+three principal axes (and their signs), the field-derivative response tensor
+was convolved with the phonopy eigenvectors, and the isotropic powder activity
+was obtained. For the non-centrosymmetric case the anisotropic response was
+averaged over the Brillouin-zone directions with a Lebedev-Laikov quadrature
+(NAC mode). Spectra were broadened with a Lorentzian of FWHM 0.25 THz and,
+where compared to experiment, converted to the Stokes scattering intensity at
+T = 300 K (632.8 nm excitation)."
 """
 
 import argparse
@@ -255,7 +327,10 @@ def parse_args():
     p.add_argument('--dops', nargs='+', default=None,
                    help='Explicit dopant species list, e.g. --dops Ca Cl. '
                         'Overrides automatic dopant inference '
-                        '(species below 5 %% of the supercell atoms).')
+                        '(species below 5 %% of the supercell atoms). '
+                        'Pass --dops None (or none) to declare NO dopants '
+                        'explicitly, bypassing auto-inference (e.g. LLTO, '
+                        'where Li must be treated as host).')
     p.add_argument('--no-plot', action='store_true',
                    help='Skip plot generation; write CSV only')
     p.add_argument('--no-sticks', action='store_true',
@@ -289,6 +364,9 @@ def parse_args():
                         'processes -- YAML parsing is CPU/GIL-bound) and BEC file '
                         'reads. Default: auto (min(#directions, CPU count)); use '
                         '--jobs 1 to force sequential processing.')
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
     return p.parse_args()
 
 # ===========================================================================
@@ -895,6 +973,35 @@ def split_basis(bas_species):
     members = [sp.strip() for sp in bas_species.split('+')]
     return members
 
+def resolve_dops(dop_species):
+    """
+    Normalize the raw ``--dops`` CLI value into the dopant list handed to
+    :func:`build_chemistry_metadata`.
+
+    Distinction that matters downstream:
+
+    - ``None``  -> role unspecified; auto-inference from atomic fraction runs.
+    - ``[]``    -> explicit no-dopants declaration; auto-inference is
+      fully bypassed (this is what ``--dops None`` / ``--dops none``
+      produces).
+
+    Case-insensitive ``None`` / ``none`` tokens are dropped from the list
+    (with any other entries), so ``--dops None`` and ``--dops Ga None``
+    both behave as expected.
+
+    Parameters
+    ----------
+    dop_species : list of str or None -- raw ``args.dops`` value.
+
+    Returns
+    -------
+    list of str -- the dopant list (possibly empty). ``None`` is returned
+    only when no ``--dops`` flag was given at all.
+    """
+    if dop_species is None:
+        return None
+    return [sp for sp in dop_species if sp.strip().lower() not in ('none', '')]
+
 def validate_chemistry_roles(species_names, bas_species, dop_species):
     """
     Validate chemistry-role overrides before they are consumed downstream.
@@ -978,7 +1085,9 @@ def build_chemistry_metadata(species_names, species_n,
         reference, e.g. ``Ti+Ga`` normalizes ``Ti + Ga`` to one.
     dop_species : list of str or None, optional
         Explicit dopant list. When provided, it fully overrides automatic
-        dopant inference.
+        dopant inference. An empty list (e.g. from ``--dops None``) is a
+        deliberate no-dopants declaration -- auto-inference is bypassed and
+        every species is treated as host. ``None`` means unspecified.
 
     Returns
     -------
@@ -999,7 +1108,8 @@ def build_chemistry_metadata(species_names, species_n,
     validate_chemistry_roles(species_names, bas_species, dop_species)
 
     species_count_map = {name: int(count) for name, count in zip(species_names, species_n)}
-    explicit_dops = list(dop_species) if dop_species else None
+    # None = no --dops flag (auto-infer); [] = explicit no-dopants override.
+    explicit_dops = list(dop_species) if dop_species is not None else None
 
     if explicit_dops is not None:
         dop_names = list(explicit_dops)
@@ -1133,7 +1243,7 @@ def main_single(args):
     # --- 3. Derive naming and metadata from POSCAR composition ---
     chem = build_chemistry_metadata(
         species_names, species_n,
-        bas_species=args.bas, dop_species=args.dops)
+        bas_species=args.bas, dop_species=resolve_dops(args.dops))
     formula   = chem["formula"]
     dopants   = chem["dopants"]
     base_name = raman_filename(chem, E)
@@ -1509,6 +1619,11 @@ def _nac_write_outputs(path, chem, E, records, directions, skipped, args, order)
 
 def main():
     args=parse_args()
+    # Print the full reference (module docstring) and exit; kept separate from
+    # -h so the standard help stays concise.
+    if args.help_ref:
+        print((__doc__ or "").strip())
+        return
     discovered=_nac_discover(args)
     if discovered is None:
         return main_single(args)
@@ -1521,7 +1636,7 @@ def main():
     _,species_n,atomic_mass,_,nat,_,species_names=structure_info('POSCAR')
     E=args.E if args.E is not None else read_efield_pead(OUTCAR_MAP['1'])
     if not np.isfinite(E) or E<=0: raise ValueError('Finite positive field magnitude required.')
-    chem=build_chemistry_metadata(species_names,species_n,bas_species=args.bas,dop_species=args.dops)
+    chem=build_chemistry_metadata(species_names,species_n,bas_species=args.bas,dop_species=resolve_dops(args.dops))
     base=raman_filename(chem,E)+'_NAC'
     out_csv=Path(args.out_csv or f'{base}.csv')
     out_png=Path(args.out_png or out_csv.with_suffix('.png'))

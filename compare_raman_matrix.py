@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 r"""
-compare_raman_matrix.py -- Plot static Raman spectra in a two-dopant
+compare_raman_matrix.py — plot static Raman spectra in a two-dopant
 composition matrix.
 
 Sister script to ``compare_raman.py``: where ``compare_raman`` stacks or
@@ -10,81 +10,58 @@ overlays arbitrary CSV traces, this script arranges the same CSV files into
 a categorical ``x_dopant`` vs ``y_dopant`` grid of shared-scale panels
 (mirroring the published two-dopant composition matrices).
 
-Physical Formulation and Stokes Conversion:
--------------------------------------------
-Same formulation as ``plot_raman.py`` / ``compare_raman.py``. The raw
-quantity output by RASCBEC is the Placzek isotropic powder Raman activity:
+Author:
+  Phani Ravi Teja Nunna
 
-.. math::
-    A_s = 45 \bar{\alpha}'^2 + 7 {\gamma'}^2 \propto \left| \frac{\partial \alpha}{\partial Q_s} \right|^2
+License: GNU GENERAL PUBLIC LICENSE (GPL)
 
-In experimental Raman spectroscopy, the detector records the Stokes
-scattered photon rate :math:`I_s(\nu, T)`, which incorporates the harmonic
-zero-point coordinate amplitude (:math:`1/\nu_s`), the thermal Bose-Einstein
-phonon population factor (:math:`n(\nu_s, T) + 1`), and the dipole radiation
-term (:math:`(\nu_L - \nu_s)^4`):
+This is a self-contained reference for the script: what it reads and
+produces, the physical model behind the intensities, every command-line
+option with its default, the conventions used for input discovery, panel
+headings, and output naming, plus a thesis/paper methodology snippet.
+Use ``--help-ref`` to print this reference from the command line.
 
-.. math::
-    I_s(\nu, T) \propto \frac{(\nu_L - \nu_s)^4}{\nu_s}
-    \left[ \frac{1}{1 - \exp\left(-\frac{h c \nu_s}{k_B T}\right)} \right] A_s
+================================================================================
+1. WHAT IT DOES
+================================================================================
+Reads RASCBEC Raman CSV files (4-column ``Mode, Freq_cm-1, Activity, Irrep``
+or the legacy 3-column form; an optional leading ``# Key: value`` comment
+block is read as metadata: Formula, Dopants, File_Label, E_field, …),
+converts each mode's Placzek activity to a Stokes scattering intensity (see
+§3), broadens the modes with a common Lorentzian FWHM, and lays the
+resulting spectra out as a grid of panels — one per (x-dopant, y-dopant)
+composition pair — all sharing the same axes and scale, exactly mirroring
+the published two-dopant composition matrices.
 
-By default every mode is converted to a physical Stokes scattered intensity
-at T = 300 K (632.8 nm laser line), directly matching experimental
-multi-composition comparisons. Raw activity comparison remains available
-via ``--raw-act``.
+* No concentrations or matrix dimensions are prescribed: complete
+  composition tags in ``File_Label`` or the filename (e.g. ``Ca00-Cl06``)
+  define the group identities. Their digits are identifiers, NOT inferred
+  concentrations. If any sample lacks tags, all samples are grouped by
+  numerical metadata instead; ``--group-by metadata`` always uses exact
+  numerical compositions.
+* For tag groups, panel headings use the most precisely specified metadata
+  value for each axis level. Differing values are grouped only when
+  consistent within the coarser value's decimal rounding precision (a
+  warning reports the values and the chosen heading), so a group
+  containing 0.06 and 0.0625 can be displayed at 0.0625 without hardcoded
+  aliases. Incompatible metadata, or two distinct tags with the same
+  representative concentration, are errors. This precision check is a
+  formatting-consistency check, not proof of physical equivalence; use
+  ``--group-by metadata`` when tags do not uniquely identify the intended
+  sample levels.
+* Missing cells are labeled "Not calculated". Duplicate cells are errors.
 
-Composition layout
-------------------
-No concentrations or matrix dimensions are prescribed. In automatic
-grouping, complete composition tags in ``File_Label`` or filename define
-group identities (e.g. ``Ca00-Cl06``). Their digits are identifiers, NOT
-inferred concentrations. If any sample lacks tags, all samples are grouped
-by numerical metadata instead. ``--group-by metadata`` always uses exact
-numerical compositions.
-
-For tag groups, headings use the most precisely specified metadata value
-for each axis level. Differing values are grouped only when consistent
-within the coarser value's decimal rounding precision; a warning reports
-the values and chosen heading. Thus a group containing 0.06 and 0.0625
-can be displayed at 0.0625 without hardcoded aliases. Incompatible
-metadata or two distinct tags with the same representative concentration
-are errors. This precision check is a formatting-consistency check, not
-proof of physical equivalence; use ``--group-by metadata`` when tags do
-not uniquely identify intended sample levels. Missing cells are labeled
-"Not calculated". Duplicate cells are errors.
-
-Spectra and normalisation
--------------------------
-Stokes stick weights are
-``A*((nu_L - nu)/nu_L)^4/[nu*(1 - exp(-nu/(kB*T)))]``. Positive-frequency
-activities are broadened by area-normalised Lorentzians with a common FWHM.
-Stokes modes at/below ``--cutoff`` receive zero weight. Modes outside the
-selected window still contribute tails (the grid spans every mode plus a
-margin). The resolution grid is determined by all mode frequencies and FWHM,
-not the zoom window, so normalisation is unaffected by ``--freq-min``/
-``--freq-max``. No fitting, baseline subtraction, offsetting or
-composition interpolation is applied.
-
-Default per-spectrum normalisation divides each spectrum by its
-full-spectrum maximum; ``--norm global`` uses one common maximum across all
-samples; ``--norm none`` preserves numerical units. Reference overlays
-reuse the same normalised pristine curve unchanged. Inter-system intensity
-comparisons require comparable input normalisation; numerical units are not
-absolute Raman cross sections.
-
-Output
-------
+Output (unless --out is given): ``compare_matrix_<formula|mixed>_<stokes|activity>_<norm>``
 PNG by default, optional PDF/SVG (``--formats``), plus a JSON manifest.
-Optional numerical NPZ exports contain full-grid spectra, window spectra and
-mode weights. The common FWHM is an imposed broadening, not a calculated
-lifetime linewidth. Panel placement is categorical; gaps are not
-proportional to composition.
+``--export-data`` additionally writes an NPZ with the full-grid spectra,
+window spectra and mode weights.
 
-Dependencies: Python >=3.9, NumPy, Matplotlib, SciPy (via the shared
+Dependencies: Python >= 3.9, NumPy, Matplotlib, SciPy (via the shared
 ``plot_raman`` helpers).
 
-Usage
------
+================================================================================
+2. QUICK START
+================================================================================
     # Full-spectrum matrix (auto range), default 300 K / 632.8 nm Stokes
     python compare_raman_matrix.py Na3PS4_matrix.csv --norm global
 
@@ -102,6 +79,204 @@ Usage
 
     # Only one auto-generated title line (formula only)
     python compare_raman_matrix.py *.csv --title line1
+
+    # Print this full reference instead of plotting
+    python compare_raman_matrix.py --help-ref
+
+================================================================================
+3. PHYSICAL MODEL / METHODOLOGY
+================================================================================
+Same formulation as ``plot_raman.py`` / ``compare_raman.py``. The raw
+quantity output by RASCBEC is the Placzek isotropic powder Raman activity
+
+    A_s = 45 α'² + 7 γ'²  ∝  | ∂α/∂Q_s |²            (α = molecular polarizability)
+
+In experimental Raman spectroscopy, the detector records the Stokes
+scattered photon rate I_s(ν, T), which incorporates the harmonic
+zero-point coordinate amplitude (1/ν_s), the thermal Bose-Einstein
+phonon population factor (n(ν_s, T) + 1), and the dipole radiation
+term ((ν_L − ν_s)⁴):
+
+    I_s(ν, T) ∝  (ν_L − ν_s)⁴ / ν_s  ·  [ 1 / (1 − exp(−h c ν_s / k_B T)) ]  ·  A_s
+
+By default every mode is converted to a physical Stokes scattered intensity
+at T = 300 K (632.8 nm laser line), directly matching experimental
+multi-composition comparisons. Raw activity comparison remains available
+via --raw-act (S(ν), no 1/ν or thermal factors).
+
+Spectra and broadening
+  * Stokes stick weights are A·((ν_L − ν)/ν_L)⁴ / [ν(1 − e^{−ν/(k_B T)})].
+  * Positive-frequency activities are broadened by area-normalised
+    Lorentzians with a common FWHM (--fwhm in cm^-1, or --gamma in THz,
+    converted internally via THZCM1). The common FWHM is an imposed
+    broadening, not a calculated lifetime linewidth.
+  * Stokes modes at/below --cutoff (default 1.0 cm^-1) receive zero weight.
+  * Modes outside the selected --freq-min/--freq-max window still
+    contribute tails (the grid spans every mode plus a margin). The
+    resolution grid is determined by all mode frequencies and FWHM, not
+    the zoom window, so normalisation is unaffected by the zoom.
+  * No fitting, baseline subtraction, offsetting or composition
+    interpolation is applied.
+
+Normalisation
+  * --norm each (default): divide each spectrum by its full-spectrum max.
+  * --norm global: one common maximum across all samples (preserves
+    relative intensities).
+  * --norm none: preserve numerical units.
+  * Reference (pristine) overlays reuse the same normalised curve
+    unchanged. Inter-system intensity comparisons require comparable
+    input normalisation; the numerical units are not absolute Raman cross
+    sections.
+
+Panel placement is categorical: gaps between panels are not proportional
+to composition differences.
+
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+INPUT / DISCOVERY
+  files            CSV files or quoted wildcard patterns. [none → all
+                   matches of --pattern in --dir]
+  --dir DIR        Input directory when files are omitted. [.]
+  --pattern GLOB   Input pattern within --dir. [*.csv]
+  --matrix-root D  Directory with one subfolder per composition
+                   (e.g. 'Ca12-Cl00/'), each holding that composition's
+                   NAC CSV. Auto-selects one canonical CSV per folder
+                   (priority: '*_NAC.csv' matching the folder tag, then
+                   any '*_NAC.csv', then any CSV matching the tag, then
+                   the largest CSV). Folders whose names don't parse as a
+                   X##-Y## tag (e.g. 'O/', 'compare/') and loose
+                   top-level CSVs are skipped. Incompatible with explicit
+                   files or --dir. When used, --out defaults to
+                   <matrix-root>/compare. [none; also auto-detected from
+                   the cwd when it contains such subfolders and no
+                   explicit input is given]
+  --reference CSV  Pristine CSV, also included in the matrix. [none]
+  --no-reference   Disable pristine overlays.
+
+COMPOSITION AXES
+  --x-dopant E     Column dopant element (a symbol, e.g. Ca). [Ca]
+  --y-dopant E     Row dopant element (a symbol, e.g. Cl). [Cl]
+  --group-by {auto,tags,metadata}
+                   Grouping strategy: auto (tag if all tagged, else
+                   metadata), tags, or metadata. [auto]
+
+PHYSICAL MODEL (what is plotted and under what conditions)
+  --temp T         Sample temperature in K for the Bose-Einstein factor. [300]
+  --laser-wl NM    Excitation laser wavelength in nm. [632.8]
+  --raw-act        Broaden activities without Stokes conversion
+                   (legacy S(ν) mode).
+  --cutoff V       Stokes zero-weight cutoff in cm^-1. [1.0]
+  --fwhm V         Lorentzian FWHM in cm^-1 (mutually exclusive with
+                   --gamma; takes precedence). [from --gamma]
+  --gamma THZ      Lorentzian FWHM in THz; converted to cm^-1 via THZCM1. [0.25]
+
+DISPLAYED FREQUENCY WINDOW (cm^-1)
+  --freq-min V     Lower x-axis limit. [0.0]
+  --freq-max V     Upper x-axis limit. [auto: highest mode rounded up to
+                   the nearest 50 cm^-1, mirroring compare_raman.py /
+                   plot_raman.py]
+
+NORMALISATION
+  --norm {each,global,none}
+                   each = per-spectrum max [default], global = one common
+                   max (preserves relative intensities), none = preserve
+                   numerical units.
+  --norm-each      Alias for --norm each.
+  --no-norm        Alias for --norm none.
+
+STICK SPECTRUM OVERLAY  (default ON; matches compare_raman.py --sticks)
+  --no-sticks      Disable the stick (bar) spectrum overlay. [on]
+  --stick-max F    Fraction of the panel max intensity the tallest stick
+                   reaches. [1.0]
+
+PER-PANEL PEAK LABELS  (matches compare_raman.py --n-labels)
+  --n-labels N     Number of peak frequency labels per panel. [4;
+                   compare_raman.py defaults to 10 in waterfall mode]
+  --min-label-sep  Minimum separation in cm^-1 between labelled peaks. [10]
+  --prominence F   Prominence threshold (fraction of peak-to-baseline span)
+                   used to detect labellable peaks. [0.02]
+
+LAYOUT / STYLING
+  --step V         Maximum spectral-grid spacing in cm^-1. [0.05]
+  --grid {both,x,y,none}   Grid visibility per panel. [x; mirrors
+                   compare_raman.py --grid choices]
+  --figsize W [H]  Figure size in inches (1 value = square). [6 x 6]
+  --font-size PT   Base text size in points (title/heading sizes scale
+                   from this). [MATRIX_STYLE['font_size']]
+  --color NAME     Composition line color ('' = config default).
+                   [MATRIX_STYLE['color'] = 'tab:blue']
+  --x-line X ...   Vertical reference line(s) at these cm^-1 (e.g.
+                   --x-line 420 600).
+  --y-line Y ...   Horizontal reference line(s) at these y-axis values
+                   (e.g. --y-line 1.0 0.5; matches compare_raman.py
+                   --y-line).
+  --ylim YMIN YMAX Shared intensity limits; clipping is rejected. [auto]
+  --title TEXT     Figure title (default: auto-generated two-line title).
+                   '' omits the title entirely; 'line1' / 'line2' shows
+                   only the formula or only the parameters line; any other
+                   string is used as a custom title.
+
+OUTPUT
+  --out NAME       Output prefix. [compare_matrix_<formula|mixed>_<stokes|
+                   activity>_<norm>, built on compare_raman.py
+                   build_output_name but prefixed compare_matrix to avoid
+                   clashing with compare_raman.py outputs]
+  --formats F ...  Output formats: pdf, png, svg. [png]
+  --dpi N          Raster resolution for PNG/SVG. [MATRIX_STYLE['dpi']]
+  --export-data    Write full/window arrays and mode weights to NPZ.
+  --jobs N         Worker processes for Lorentzian broadening. [auto =
+                   min(#files, CPU count); 1 = sequential]
+
+REFERENCE
+  --help-ref       Print the full self-contained reference (this module
+                   docstring) and exit. Not part of -h to keep it concise.
+
+================================================================================
+5. CONVENTIONS / NOTES
+================================================================================
+* Input discovery — the intended workflow is: cd into the data folder
+  (one subfolder per composition, e.g. Ca12-Cl00/, each holding that
+  composition's NAC CSV) and run with no input flags. When no explicit
+  input is given and the cwd contains at least one X##-Y## composition
+  subfolder, the cwd is treated as the matrix root and the figure is
+  written to ./compare. Explicit inputs (files / --dir / --reference /
+  --matrix-root) always take precedence over this auto-detection.
+
+* Per-composition CSV selection priority (within a matrix-root folder):
+  1. a ``*_NAC.csv`` whose name contains the folder tag
+     (e.g. Na3PS4_Ca12-Cl00_E0.02_NAC.csv inside Ca12-Cl00/);
+  2. any ``*_NAC.csv`` in the folder;
+  3. any CSV whose name contains the folder tag;
+  4. the largest remaining CSV (by byte size).
+
+* Output naming — unless --out is given, the prefix is
+  compare_matrix_<formula|mixed>_<stokes|activity>_<norm>, where
+  <stokes|activity> follows --raw-act and <norm> ∈ {each, global, none};
+  PNG by default plus a JSON manifest.
+
+* Panel placement is categorical: horizontal/vertical gaps between panels
+  are not proportional to the composition differences, and "Not
+  calculated" marks a missing cell.
+
+* The common Lorentzian FWHM is an imposed broadening, not a calculated
+  lifetime linewidth; the plotted numerical units are not absolute Raman
+  cross sections.
+
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"Raman spectra of the two-dopant composition series were computed from DFT
+phonon calculations using the RASCBEC workflow, which returns the isotropic
+powder Raman activity A_s = 45α'² + 7γ'² per phonon mode. For comparison
+with experiment, each activity was converted to the Stokes scattering
+intensity I_s(ν) ∝ (ν_L − ν_s)⁴ ν_s⁻¹ [n(ν_s, T) + 1] A_s at T = 300 K
+with a 632.8 nm excitation, convolved with an area-normalised Lorentzian
+of a common half-width (FWHM), and normalised [per spectrum / to a single
+common maximum across the series]. The compositions were then arranged in
+a categorical two-dopant matrix, one shared-scale panel per composition,
+mirroring the published two-dopant composition diagrams; compositions that
+had not yet been calculated are marked as 'Not calculated'."
 """
 
 import argparse
@@ -411,6 +586,11 @@ def arguments(argv=None):
                         'auto = min(#files, CPU count). 1 forces sequential '
                         'processing (the original behaviour). The figure render '
                         'and CSV parsing are not parallelized (single figure).')
+
+    # --- reference ---
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
 
     a = p.parse_args(argv)
 
@@ -1354,6 +1534,9 @@ def _build_figure(a):
 def main(argv=None):
     """Read spectra, infer composition groups, and save static comparison figures."""
     a = arguments(argv)
+    if a.help_ref:
+        print((__doc__ or "").strip())
+        return
     try:
         samples, layout, result, outputs = _build_figure(a)
     except (OSError, ValueError, InvalidOperation) as exc:

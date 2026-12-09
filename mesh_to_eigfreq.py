@@ -1,12 +1,57 @@
 #!/usr/bin/env python3
-"""
-Convert phonopy mesh.yaml → freqs_phonopy.dat + eigvecs_phonopy.dat
-for RASCBEC post-processing.
+# -*- coding: utf-8 -*-
 
-Output shapes (RASCBEC convention):
-  freqs_phonopy.dat  : (N_modes,)       — one frequency per line, THz
-  eigvecs_phonopy.dat: (3N x N_modes)   — column s = eigenvector of mode s
-                       (i.e. eigvecs_clean is saved TRANSPOSED)
+r"""
+mesh_to_eigfreq.py — convert a phonopy Gamma-point `mesh.yaml` into the flat
+`freqs_phonopy.dat` / `eigvecs_phonopy.dat` pair that RASCBEC post-processing
+expects. This is a self-contained reference for the script.
+
+Author:
+  Phani Ravi Teja Nunna
+
+License: GNU GENERAL PUBLIC LICENSE (GPL)
+
+This is the mesh.yaml analogue of qpoints_to_eigfreq.py (which reads
+qpoints.yaml): same logic, same output shapes, different input filename.
+
+================================================================================
+1. WHAT IT DOES
+================================================================================
+Reads the Gamma point (phonon[0]) of phonopy's `mesh.yaml`, extracts the mode
+frequencies and eigenvectors, drops the low-frequency (acoustic + imaginary)
+modes, and writes the two RASCBEC input files. No command-line arguments —
+edit the two settings below the import block to change behaviour:
+
+    MESH_YAML   = 'mesh.yaml'    # input phonopy file
+    FREQ_CUTOFF = 0.1            # THz — drop modes below this
+
+    python mesh_to_eigfreq.py
+
+================================================================================
+2. INPUT / OUTPUT
+================================================================================
+Input  (read):
+  mesh.yaml          phonopy Gamma-point phonon data (bands under phonon[0]).
+
+Output (written):
+  freqs_phonopy.dat    shape (N_modes,)     — one frequency per line, unit THz
+  eigvecs_phonopy.dat  shape (3N x N_modes) — column s = eigenvector of mode s
+
+RASCBEC reads eigvecs[:, s] as mode s, so the (N_modes x 3N) matrix is saved
+TRANSPOSED to (3N x N_modes). Frequencies stay in THz (RASCBEC_phonopy.py
+converts internally via THZCM1).
+
+================================================================================
+3. CONVENTIONS / NOTES
+================================================================================
+* Gamma point only: only phonon[0] (q = 0) is read; the imaginary component of
+  the eigenvectors is discarded (≈ 0 at the Gamma point).
+* Filtering: modes with frequency < FREQ_CUTOFF (THz) are removed, which drops
+  the acoustic modes and any imaginary (negative/zero) frequencies.
+* Sanity checks are printed (mode count, frequency range in THz and cm-1,
+  eigenvector norms ≈ 1.0) and the written file shapes are re-read and asserted.
+* The eigenvector ordering is [x1, y1, z1, x2, y2, z2, …, xN, yN, zN].
+================================================================================
 """
 
 import yaml

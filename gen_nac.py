@@ -2,8 +2,27 @@
 # -*- coding: utf-8 -*-
 
 r"""
-gen_nac.py -- scaffold the RASCBEC NAC multi-direction phonopy runs.
+gen_nac.py — scaffold the RASCBEC NAC multi-direction phonopy runs
+(generate the directional phonopy projects and ``nac_directions.json``
+manifest that ``RASCBEC_phonopy.py``'s NAC mode consumes).
 
+Author:
+  Phani Ravi Teja Nunna
+
+License: GNU GENERAL PUBLIC LICENSE (GPL)
+
+This is a self-contained reference for the script: where it runs and what it
+produces, the quadrature model behind the direction set, every command-line
+option with its default, the output conventions, and a ready-to-adapt
+thesis/paper methodology snippet. Use ``--help-ref`` to reprint this
+reference from the command line.
+
+Dependencies: numpy, PyYAML, scipy (``scipy.integrate.lebedev_rule``), and
+the ``phonopy`` executable on PATH.
+
+================================================================================
+1. WHAT IT DOES
+================================================================================
 Run from a directory named ``<NN>_<token>phon/<composition>`` (e.g.
 ``Project/04_phon/<composition>`` or ``Project/09_rephon/<composition>``).
 The ``<token>`` (e.g. ``re``) is the stage family and is carried onto the
@@ -24,7 +43,12 @@ for ``09_rephon``, ``05_rascbec`` for ``04_phon``):
 
 Each direction is one Lebedev-Laikov quadrature point on the unit sphere; the
 phonopy ``Q_DIRECTION`` for a direction is the lattice-transform of its
-Cartesian unit vector.
+Cartesian unit vector. Every run *rewrites* the target to hold exactly the
+requested set of directions: it (re)writes the manifest, re-runs every
+direction from scratch, and removes any stale ``dirNN`` folders left over
+from a previous run with a different ``--lebedev-order`` (e.g. ``dir15`` ...
+``dir26`` when switching from order 7 to order 5) — so the target always
+matches the current inputs and settings, with nothing extra left behind.
 
 This module is also the **single source of truth for the NAC quadrature**.
 ``RASCBEC_phonopy.py`` imports ``lebedev_points`` / ``lebedev_subset`` /
@@ -33,54 +57,123 @@ the generator writes into ``nac_directions.json`` and the weights the consumer
 validates against are guaranteed identical (both come from
 ``scipy.integrate.lebedev_rule``) and can never drift apart.
 
-Quadrature orders
------------------
-The node set and weights are taken from ``scipy.integrate.lebedev_rule``
-(Parrish ``getLebedevSphere``); nothing is hand-coded. Supported orders are
-odd integers 3 .. 15 (the exact list and point counts are in
-``ORDER_TO_POINT_COUNT``). Order 15 (86 dirs) is the cap: it keeps every
-direction folder two-digit (``dir01`` ... ``dir86``); higher orders (17 ->
-110 dirs, 19 -> 146 dirs, ...) would push the folder names to three digits,
-and above order 15 the extra directions add little value for a weighted
-spherical average. Direction geometry (verified against scipy's node sets):
-
-    order 3  ->  6 dirs : ±coordinate axes
-    order 5  -> 14 dirs : axes + body diagonals
-    order 7  -> 26 dirs : axes + face diagonals + body diagonals   [default]
-    order 9  -> 38 dirs : axes + 24 in-plane intermediate dirs + body diagonals
-    order 11 -> 50 dirs : the above refined with more in-plane / body-diagonal dirs
-    order 13 -> 74 dirs : further refinement
-    order 15 -> 86 dirs : the highest supported rule
-
-``order 7`` is the classic 26-point rule. Note that containment between
-orders is NOT contiguous: e.g. order 7 is a subset of orders 11 and 13 (so a
-lower-order rule can be re-weighted from that data), but NOT of orders 9 or
-15. Order 13 has one negative weight (still a valid quadrature, but the
-weighted average is then an extrapolation, not a convex one).
-
-The independent per-direction phonopy jobs run in parallel (a process pool,
-``--jobs``). Each job is an external ``phonopy`` process, so the work is
-CPU-parallel regardless of the GIL. Because ``phonopy`` links a threaded BLAS
-and by default spawns a thread per core, N parallel phonopy processes would
-each grab every core and oversubscribe the machine (often *slower* than a few
-well-threaded workers). The script therefore caps threads-per-process so that
-``workers * threads ~= core count`` (auto, or set ``--threads`` explicitly).
-
-Every run *rewrites* the target to hold exactly the requested set of
-directions. It (re)writes the manifest, re-runs every direction from scratch,
-and removes any stale ``dirNN`` folders left over from a previous run with a
-different ``--lebedev-order`` (e.g. ``dir15`` ... ``dir26`` when switching from
-order 7 to order 5) -- so the target always matches the current inputs and
-settings, with nothing extra left behind.
-
-Usage:
+================================================================================
+2. QUICK START
+================================================================================
     python gen_nac.py                           # order 7 (26 dirs), auto parallelism
     python gen_nac.py --lebedev-order 5         # order 5 (14 dirs)
     python gen_nac.py --lebedev-order 11        # order 11 (50 dirs)
     python gen_nac.py --jobs 8                  # cap parallelism at 8 workers
     python gen_nac.py --jobs 8 --threads 4      # 8 workers x 4 threads (<= cores)
 
+    python gen_nac.py --help-ref                # print this full reference
+
 Exit codes: 0 on success, non-zero on any user/configuration error.
+
+================================================================================
+3. PHYSICAL MODEL / METHODOLOGY
+================================================================================
+Why NAC matters: for non-centrosymmetric cells phonopy's non-analytical
+correction (NAC) term is not a scalar but a tensor whose value at the Gamma
+point depends on the q -> 0 direction. A single direction (the default
+``NAC = .TRUE.`` along one axis) is an anisotropic slice of that limit; the
+spherical average over directions is what makes the Gamma-point modes (and
+hence the Raman/IR intensities) direction-independent. The average is a
+weighted sum over directions,
+
+    F  =  sum_i  w_i · F(dir_i) ,   with sum_i w_i = 1,
+
+evaluated by the consumer from the per-direction eigensystems.
+
+Direction selection — Lebedev-Laikov quadrature on the unit sphere. The node
+set and weights are taken from ``scipy.integrate.lebedev_rule`` (Parrish
+``getLebedevSphere``); nothing is hand-coded. Supported orders are odd
+integers 3 .. 15 (the exact list and point counts are in
+``ORDER_TO_POINT_COUNT``). Order 15 (86 dirs) is the cap: it keeps every
+direction folder two-digit (``dir01`` ... ``dir86``); higher orders (17 ->
+110 dirs, 19 -> 146 dirs, ...) would push the folder names to three digits,
+and above order 15 the extra directions add little value for a weighted
+spherical average.
+
+    order 7 is the classic 26-point rule (axes + face diagonals + body
+    diagonals), and the default.
+
+Containment between orders is NOT contiguous: e.g. order 7 is a subset of
+orders 11 and 13 (so a lower-order rule can be re-weighted from that data),
+but NOT of orders 9 or 15. Order 13 has one negative weight (still a valid
+quadrature, but the weighted average is then an extrapolation, not a convex
+one).
+
+Parallelism: the independent per-direction phonopy jobs run in parallel (a
+process pool, ``--jobs``). Each job is an external ``phonopy`` process, so
+the work is CPU-parallel regardless of the GIL. Because ``phonopy`` links a
+threaded BLAS and by default spawns a thread per core, N parallel phonopy
+processes would each grab every core and oversubscribe the machine (often
+*slower* than a few well-threaded workers). The script therefore caps
+threads-per-process so that ``workers * threads ~= core count`` (auto, or
+set ``--threads`` explicitly).
+
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+  --poscar NAME        POSCAR to use as the structure. [POSCAR]
+  --phonopy EXE        Phonopy executable to run per direction. [phonopy]
+  --lebedev-order N    Lebedev-Laikov quadrature order (odd 3..15). [7]
+                       Point counts: 3->6, 5->14, 7->26, 9->38, 11->50,
+                       13->74, 15->86. Order 15 is the cap (keeps dirNN
+                       two-digit).
+  --jobs N             Number of parallel workers for the per-direction
+                       phonopy runs. [auto = min(#directions, CPU count);
+                       1 = sequential]
+  --threads N          Cap on BLAS/OpenMP threads per phonopy process.
+                       [auto = CPU count / workers, so workers x threads ~=
+                       cores; 1 = single-threaded phonopy; 0 = uncapped]
+  --help-ref           Print the full self-contained reference (the module
+                       docstring) and exit. Not part of -h to keep it concise.
+
+================================================================================
+5. CONVENTIONS / NOTES
+================================================================================
+* Directory layout — see §1 for the ``<NN+1>_<token>rascbec*/`` tree.
+  ``POSCAR``, ``FORCE_CONSTANTS`` and ``BORN`` inside each ``dirNN/`` are
+  symlinks (no file duplication); ``qpoints.yaml`` and ``phonopy.log`` are
+  produced by the phonopy run for that direction.
+
+* Manifest — ``nac_directions.json`` records the directions (lattice-
+  transformed ``Q_DIRECTION`` vectors), the quadrature weights, and their
+  provenance (order, point count, scipy rule), so the consumer
+  (``RASCBEC_phonopy.py`` NAC mode) validates against exactly the weights
+  used at generation time.
+
+* Order → direction-count table:
+
+      order 3  ->  6 dirs : ±coordinate axes
+      order 5  -> 14 dirs : axes + body diagonals
+      order 7  -> 26 dirs : axes + face diagonals + body diagonals   [default]
+      order 9  -> 38 dirs : axes + 24 in-plane intermediate dirs + body diagonals
+      order 11 -> 50 dirs : the above refined with more in-plane / body-diagonal dirs
+      order 13 -> 74 dirs : further refinement
+      order 15 -> 86 dirs : the highest supported rule
+
+* Rewrite semantics — every run rebuilds the target from scratch (see §1);
+  switching to a lower order cleans up the extra ``dirNN`` folders left by a
+  higher order, so the target always holds exactly the current directions.
+
+* Single source of truth — the quadrature node set, weights, and the
+  order↔point-count mapping live in this module and are imported by
+  ``RASCBEC_phonopy.py``; generator and consumer can never disagree.
+
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"The non-analytical long-range correction at the Gamma point was evaluated
+along a set of N directions given by an order-7 Lebedev-Laikov quadrature
+rule on the unit sphere (26 points; weights summing to unity, taken from
+scipy.integrate.lebedev_rule), each direction being a phonopy run with
+NAC = .TRUE. and the corresponding Q_DIRECTION. The direction-dependent
+eigensystems were then combined by the weighted spherical average
+F = Σ_i w_i F(dir_i), giving the direction-independent Gamma-point modes
+used for the Raman and IR response."
 """
 
 from __future__ import annotations
@@ -730,7 +823,8 @@ def _valid_order(order):
 def parse_args(argv=None):
     """Parse command-line arguments."""
     p = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        description='Generate NAC multi-direction scaffolding for RASCBEC.',
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--poscar', default='POSCAR',
                    help='POSCAR to use as the structure (default: POSCAR).')
     p.add_argument('--phonopy', default='phonopy',
@@ -750,12 +844,18 @@ def parse_args(argv=None):
                         'auto = CPU count / workers (so workers x threads ~= cores); '
                         'use --threads 1 to force single-threaded phonopy, or '
                         '--threads 0 to leave it uncapped (phonopy default).')
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
     return p.parse_args(argv)
 
 
 def main(argv=None):
     """Entry point: scaffold (and optionally run) the NAC direction projects."""
     args = parse_args(argv)
+    if args.help_ref:
+        print((__doc__ or "").strip())
+        return
     order = _valid_order(args.lebedev_order)
 
     source, project, composition, target, nn, prefix = resolve_project()

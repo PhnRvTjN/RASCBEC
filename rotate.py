@@ -1,30 +1,86 @@
 #!/usr/bin/env python3
 
 """
-Title: POSCAR Rotation Script for RASCBEC Finite-Difference Perturbations
+rotate.py — prepare the 8 POSCAR subdirectories for RASCBEC
+finite-difference E-field perturbations.
 
-Authors: Rui Zhang (original);
-Phani Ravi Teja Nunna (refactor);
-bug-fix simplification by preserving Cartesian rigid rotations
+Authorship:
+  Original author: Rui Zhang (11/06/2024)
+  Modifications:   Phani Ravi Teja Nunna (refactor; expanded; bug-fix rewrite
+                   preserving the Cartesian rigid rotations)
 
-Date: 11/06/2024 (original); 2026-03-04 (refactor); 2026-03-11 (expanded); 2026-03-21 (bug-fix rewrite)
+License:
+  Original work (Rui Zhang):  MIT License
+  Modifications (this fork): GNU GENERAL PUBLIC LICENSE (GPL)
 
-License: MIT License
+Date:
+  11/06/2024   original script (Rui Zhang)
+  2026-03-04   refactor (Phani Ravi Teja Nunna)
+  2026-03-11   expanded (Phani Ravi Teja Nunna)
+  2026-03-21   bug-fix rewrite preserving the Cartesian rigid rotations
+  2026-12-08   docstring rewritten as a self-contained reference;
+               author block moved to the top; added --help-ref flag
 
-Description
------------
-Prepares the 8 POSCAR subdirectories required by RASCBEC_phonopy.py.
+This is a self-contained reference for the script: what it prepares, the
+correct rotation convention, every command-line option with its default,
+the output layout with the manual post-copy steps, and an adaptable
+methodology paragraph for a thesis/paper.
 
-The unrotated POSCAR is copied unchanged into ./1/ and ./m1/ (the
-reference ± E-field calculations along the unrotated axes). Three
-45°-rotated variants are written into ./x/, ./y/, ./z/ and their
-negatives ./mx/, ./my/, ./mz/. The rotated and unrotated POSCARs
-within each ± pair are identical — the sign of the field is set in
-the INCAR, not the POSCAR.
+================================================================================
+1. WHAT IT DOES
+================================================================================
+Prepares the 8 POSCAR subdirectories required by RASCBEC_phonopy.py:
 
-Important bug-fix note
-----------------------
-Earlier versions applied the rotation as:
+  1. copies the unrotated POSCAR unchanged into ./1/ and ./m1/ (the
+     reference ± E-field calculations along the unrotated axes),
+  2. writes three 45°-rotated variants into ./x/, ./y/, ./z/ and their
+     negatives ./mx/, ./my/, ./mz/ — the rotated and unrotated POSCARs
+     within each ± pair are identical, because the sign of the field is
+     set in the INCAR, not the POSCAR,
+  3. copies the VASP input files INCAR, KPOINTS, and POTCAR into every
+     subdirectory, along with any *.sbatch job-submission scripts found
+     in the working directory (or supplied explicitly via --sbatch).
+
+================================================================================
+2. QUICK START
+================================================================================
+    # Everything in the current working directory
+    python rotate.py
+
+    # Explicit input files
+    python rotate.py --poscar path/to/POSCAR
+    python rotate.py --incar path/to/INCAR
+    python rotate.py --kpoints path/to/KPOINTS
+    python rotate.py --potcar path/to/POTCAR
+
+    # Specific sbatch scripts, or suppress sbatch copying
+    python rotate.py --sbatch run1.sbatch run2.sbatch
+    python rotate.py --sbatch          # no files given → no sbatch copying
+    python rotate.py --no-sbatch       # disable sbatch discovery entirely
+
+    # Print the full self-contained reference and exit
+    python rotate.py --help-ref
+
+================================================================================
+3. ROTATION CONVENTION (important — keep it accurate)
+================================================================================
+This script applies the 45° rotation to the lattice as:
+
+    rotated_lattice = lattice_vectors @ R.T
+
+Here each row is treated as a Cartesian row-vector and is rigidly rotated
+through its x, y, z components. As a result:
+
+  * x rotation = a 45° rigid rotation in the Cartesian xy-plane
+  * y rotation = a 45° rigid rotation in the Cartesian yz-plane
+  * z rotation = a 45° rigid rotation in the Cartesian xz-plane
+
+These labels refer to Cartesian component planes, not to specific POSCAR
+rows. Therefore the rotation remains correct even if the lattice-vector
+rows are permuted, e.g. a -> z, b -> x, c -> y. The row order is preserved;
+the code rotates the vectors as written and does not reorder them.
+
+Important bug-fix note: earlier versions applied the rotation as
 
     rotated_lattice = R @ lattice_vectors
 
@@ -33,71 +89,72 @@ layout where each lattice vector is written as a row. Left-multiplying
 in that form mixes rows (a, b, c) with one another, so the code behaves
 as if the row indices themselves were Cartesian axes. That only matches
 the intended operation in the special case where the POSCAR rows happen
-to align trivially with x, y, and z.
+to align trivially with x, y, and z. Do not "fix" this back to
+`R @ lattice`.
 
-This script instead applies the rotation as:
+Atomic-position convention:
+  * Direct coordinates: the fractional coordinates are left unchanged when
+    the lattice is rotated. This is the correct rigid rotation of the entire
+    crystal, because the basis vectors themselves are rotated while the
+    coordinates in that basis remain the same.
+  * Cartesian coordinates: the atomic positions are rotated with the same
+    Cartesian rotation matrix used for the lattice.
 
-    rotated_lattice = lattice_vectors @ R.T
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+INPUTS
+  --poscar FILE    Source POSCAR file. [POSCAR]
+  --incar FILE     INCAR file to copy into each subdirectory. [INCAR]
+  --kpoints FILE   KPOINTS file to copy into each subdirectory. [KPOINTS]
+  --potcar FILE    POTCAR file to copy into each subdirectory. [POTCAR]
+  --sbatch FILE... One or more *.sbatch files to copy into each subdirectory.
+                   [auto: all *.sbatch files in the working directory;
+                   bare `--sbatch` with no files suppresses copying]
+  --no-sbatch      Disable automatic *.sbatch discovery and copying entirely.
 
-Here each row is treated as a Cartesian row-vector and is rigidly rotated
-through its x, y, z components. As a result:
+HELP
+  -h, --help       Show a concise usage summary and exit.
+  --help-ref       Print the full self-contained reference (this docstring)
+                   and exit. Not part of -h to keep it concise.
 
-- x rotation means a 45° rigid rotation in the Cartesian xy-plane
-- y rotation means a 45° rigid rotation in the Cartesian yz-plane
-- z rotation means a 45° rigid rotation in the Cartesian xz-plane
+================================================================================
+5. OUTPUT LAYOUT + IMPORTANT POST-COPY STEPS
+================================================================================
+Output layout:
+  ./1/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — unrotated reference
+  ./m1/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — unrotated reference
+  ./x/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xy-plane
+  ./mx/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xy-plane
+  ./y/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in yz-plane
+  ./my/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in yz-plane
+  ./z/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xz-plane
+  ./mz/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xz-plane
 
-These labels refer to Cartesian component planes, not to specific POSCAR
-rows. Therefore the rotation remains correct even if the lattice-vector
-rows are permuted, e.g. a -> z, b -> x, c -> y. The row order is preserved;
-the code rotates the vectors as written and does not reorder them.
+Important post-copy steps (must be done manually):
+  1. Edit the INCAR in each subdirectory to set the correct EFIELD_PEAD
+     direction and magnitude for that perturbation direction.
+  2. Rename the *.sbatch file(s) in each subdirectory as needed for your
+     scheduler (for example to reflect the subdirectory label in the job name).
 
-Atomic-position convention
---------------------------
-For POSCAR files written in Direct coordinates, the fractional coordinates
-are left unchanged when the lattice is rotated. This is the correct rigid
-rotation of the entire crystal, because the basis vectors themselves are
-rotated while the coordinates in that basis remain the same.
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"To apply the external E field along multiple crystallographic directions,
+the reference structure was rotated rigidly by 45° about each Cartesian
+axis. The rotation was applied to the lattice vectors as L' = L Rᵀ, i.e.
+each lattice vector was rotated through its Cartesian components in the
+xy, yz, or xz plane, and the fractional (Direct) atomic coordinates were
+left unchanged so that the entire crystal — lattice and basis — was
+rotated as a rigid body. For each perturbation direction, the structure
+was prepared in a dedicated subdirectory together with its VASP input
+files, and the sign of the applied field was set via EFIELD_PEAD in the
+INCAR rather than by inverting the structure."
 
-For POSCAR files written in Cartesian coordinates, the atomic positions are
-rotated with the same Cartesian rotation matrix used for the lattice.
-
-In addition to the POSCAR, this script copies the VASP input files INCAR,
-KPOINTS, and POTCAR into every subdirectory. Any *.sbatch job-submission
-scripts found in the working directory (or supplied explicitly via
---sbatch) are also copied into each subdirectory.
-
-Important post-copy steps (must be done manually)
--------------------------------------------------
-1. Edit the INCAR in each subdirectory to set the correct EFIELD_PEAD
-   direction and magnitude for that perturbation direction.
-2. Rename the *.sbatch file(s) in each subdirectory as needed for your
-   scheduler (for example to reflect the subdirectory label in the job name).
-
-Output layout
--------------
-./1/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — unrotated reference
-./m1/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — unrotated reference
-./x/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xy-plane
-./mx/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xy-plane
-./y/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in yz-plane
-./my/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in yz-plane
-./z/  {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xz-plane
-./mz/ {POSCAR, INCAR, KPOINTS, POTCAR, *.sbatch}  — 45° rotation in xz-plane
-
-Dependencies
-------------
-- numpy
-
-Usage
------
-python rotate.py
-python rotate.py --poscar path/to/POSCAR
-python rotate.py --incar path/to/INCAR
-python rotate.py --kpoints path/to/KPOINTS
-python rotate.py --potcar path/to/POTCAR
-python rotate.py --sbatch run1.sbatch run2.sbatch
-python rotate.py --sbatch
-python rotate.py --no-sbatch
+================================================================================
+DEPENDENCIES
+================================================================================
+numpy
 """
 
 import argparse
@@ -443,8 +500,15 @@ def main():
         action="store_true",
         help="Disable automatic *.sbatch discovery and copying entirely.",
     )
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
 
     args = p.parse_args()
+
+    if args.help_ref:
+        print((__doc__ or "").strip())
+        return
 
     if args.no_sbatch or args.sbatch == []:
         sbatch_files = []

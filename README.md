@@ -104,20 +104,15 @@ This leaves fractional coordinates invariant and correctly rotates every lattice
 
 ### Diagnostic output
 
-The corrected script prints the detected row-to-axis mapping and the resolved legacy routing on every run so you can verify the folder assignment before submitting VASP jobs:
+On every run the script prints one line per subdirectory showing what it did, so you can verify the folder assignment before submitting VASP jobs:
 
 ```bash
-Detected lattice-row orientation relative to Cartesian axes:
-  row 1 -> +y (alignment = 1.000000)
-  row 2 -> +z (alignment = 1.000000)
-  row 3 -> +x (alignment = 1.000000)
-Legacy folder routing derived from detected row order:
-  legacy x -> row 1 (+y) -> physical Cartesian y
-  legacy y -> row 2 (+z) -> physical Cartesian z
-  legacy z -> row 3 (+x) -> physical Cartesian x
+[1]
+ Copied : POSCAR -> 1/POSCAR
+[x]
+ Written : x/POSCAR (rotation x)
+ ...
 ```
-
-Use `--strict-axis-report` to abort if any row-to-axis alignment score falls below the threshold set by `--axis-tol` (default: 0.90). This is recommended for oblique cells where the row-to-axis assignment is ambiguous.
 
 ---
 
@@ -125,7 +120,10 @@ Use `--strict-axis-report` to abort if any row-to-axis alignment score falls bel
 
 Both RASCBEC scripts derive the chemistry metadata (formula, dopant fractions, file label, plot titles) **from the POSCAR composition alone**, with a shared, validated set of role-resolution rules:
 
-- **Automatic inference** — species below 5 % of the supercell atoms (`DOPANT_THRESHOLD`) are classified as dopants. Bypass with `--dops` where the heuristic is ambiguous (e.g. some LLTO compositions).
+- **Automatic inference** — species below 5 % of the supercell atoms (`DOPANT_THRESHOLD`) are classified as dopants. Bypass with `--dops` where the heuristic is ambiguous (e.g. some LLTO compositions). `--dops` is an explicit override of the whole dopant role:
+  - **`--dops None`** (or `none`, case-insensitive) — declare *no* dopants at all. Auto-inference is fully bypassed and every species (including sub-5 % ones such as **Li** in LLTO) is treated as host. This is the supported way to stop a light element being auto-detected as a dopant.
+  - **`--dops <Species> ...`** — declare exactly which species are dopants; all others are host. A species you list stays a dopant (e.g. keep `Li` out of the host with `--dops Li`), while unlisted species are forced to host.
+  - **omitted** — auto-inference runs (the original behaviour).
 - **`--bas` (basis / concentration reference)** — defines both the host-formula normalisation and the denominator of the dopant x-values (`x = n_dop / n_bas`). A `+`-joined **group** is allowed (e.g. `--bas Ti+Ga`): the group's member counts are summed into a single reference, so `Ti + Ga = 1`. Example: `Li60La90Ti150O360` with `--bas Ti+Ga` → `Li0.38La0.56Ti0.94O2.25`, dopant x-values reported per 160 Ti+Ga sites. When omitted, the least-abundant host species is used as the legacy reference.
 - **Base (undoped) formula** — the `# Formula` value is the **base** host composition, not the raw doped host-only count. The supercell contains only the host atoms that were *not* displaced, so the base is recovered by adding back the atoms each dopant took (or added) at every host element using the `DOPANT_SUBSTITUTIONS` table (e.g. `Ca → 2 Na`, `Cl → Na + S`, `Ga → Ti − Li`, `Y → La`), then normalising to the basis. A Ca-doped Na₃PS₄ supercell whose doped host counts are Na20P8S30 (Ca=1, Cl=2) is therefore reported as **Na3PS4**, not Na2.5P1S3.75.
 - **Validation** — every explicit `--bas` / `--dops` value is checked (species present, no duplicates, no empty members) before any computation or file naming happens.
@@ -380,6 +378,9 @@ python RASCBEC_phonopy.py --dops Ca Cl --bas P
 
 # Doped LLTO: normalise so Ti + Ga = 1
 python RASCBEC_phonopy.py --bas Ti+Ga --dops Y Ga
+
+# Li-rich LLTO where Li is wrongly auto-detected as a dopant: declare NO dopants
+python RASCBEC_phonopy.py --dops None
 ```
 
 Output filenames are derived from the POSCAR chemistry:
@@ -433,9 +434,26 @@ python compare_raman.py raman_*.csv --offset 1.2 --temp 600
 # Legacy raw Raman activity S(nu)
 python compare_raman.py raman_*.csv --offset 1.2 --raw-act
 
+# Match an experiment with a Raman filter cutoff: show only >= 100 cm^-1 and
+# re-normalise each spectrum to its in-window maximum (so a huge sub-100 cm^-1
+# peak does not flatten the visible region)
+python compare_raman.py raman_*.csv --freq-min 100 --norm --re-norm
+
 # Custom labels / output name
 python compare_raman.py raman_*.csv --offset 1.2 --labels "Undoped" "Ca-doped" "Ca/Cl-doped" --out fig1.png
 ```
+
+> **Ordering and trace labels.** When the input comes from a folder glob
+> (`--dir`, or no positional files), traces are sorted by base composition —
+> parsed from the formula so `Li0.12… < Li0.31… < Li0.9…` and doping at any
+> site orders correctly — and then by label; an explicitly-passed file list or
+> a custom `--labels` set keeps its given order. Structural variants of the
+> *same* composition (e.g. `27-1` and `78-1`, both `Li0.12La0.62TiO3`) are told
+> apart by the run-ID header in parentheses (`Li0.12La0.62TiO3 (27-1)`); doped
+> compositions render the full stoichiometric formula with the dopants folded
+> in (e.g. `Li₀.₃₃₊ᵧLa₀.₅₆₋ₓYₓTi₁₋ᵧGaᵧO₃`) plus the numeric fraction legend; and
+> the E-field is appended only when it actually differs between samples. A
+> warning is printed whenever any two traces end up with the same label.
 
 **`compare_raman_matrix.py`** — two-dopant composition matrix:
 arranges the CSV files into a categorical `x_dopant` × `y_dopant` grid of shared-scale panels (e.g. `x_Ca` vs `y_Cl`), mirroring the published two-dopant composition-matrix figures.
@@ -503,6 +521,13 @@ The full NAC physics, validation rules, and output provenance are described in t
 
 ## CLI Reference
 
+> **`--help-ref`** — every CLI script above (except `qpoints_to_eigfreq.py` /
+> `mesh_to_eigfreq.py`, which are parameter-less converters) also accepts
+> `--help-ref`, which prints the full self-contained reference (the module
+> docstring) and exits. It is deliberately kept out of `-h` so the standard
+> help stays concise; each docstring doubles as a per-file mini-README with the
+> physics, conventions, and a thesis/paper methodology snippet.
+
 ### `rotate.py`
 
 | Argument | Default | Description |
@@ -513,8 +538,6 @@ The full NAC physics, validation rules, and output provenance are described in t
 | `--potcar` | `POTCAR` | POTCAR file to copy into each subdirectory |
 | `--sbatch [FILE ...]` | auto-discover | *.sbatch files to copy; omit for auto-discovery, pass with no args to suppress |
 | `--no-sbatch` | — | Disable sbatch copying entirely |
-| `--axis-tol` | `0.90` | Cosine alignment threshold for row-to-axis reporting |
-| `--strict-axis-report` | — | Abort if row-to-axis alignment is weak or ambiguous |
 
 ### `gen_nac.py`
 
@@ -548,7 +571,7 @@ The full NAC physics, validation rules, and output provenance are described in t
 | `--phonon-yaml` | `qpoints.yaml` | Phonopy phonon data file; accepts `qpoints.yaml` or `mesh.yaml` |
 | `--irreps` | `irreps.yaml` | Phonopy irreducible representations file |
 | `--bas` | auto | Basis species (or `+`-joined group) normalised to coefficient 1; denominator of dopant x-values |
-| `--dops` | auto | Explicit dopant species list; overrides the 5 % abundance inference |
+| `--dops` | auto | Explicit dopant species list; overrides the 5 % abundance inference. `--dops None` = declare no dopants (e.g. keep LLTO `Li` as host) |
 | `--input-mode` | `auto` | `auto` (NAC manifest/dir folders first, otherwise single YAML), `single`, or `multi` |
 | `--directions-json` | auto | Override the `nac_directions.json` manifest location |
 | `--nac-min-thz` | `0.1` | Multi-mode: minimum retained frequency in THz |
@@ -574,7 +597,7 @@ The full NAC physics, validation rules, and output provenance are described in t
 | `--freq-min` | `0.0` | Lower plot x-limit (cm⁻¹) |
 | `--freq-max` | auto | Upper plot x-limit (cm⁻¹) |
 | `--bas` | auto | Basis species (or `+`-joined group) normalised to coefficient 1; denominator of dopant x-values |
-| `--dops` | auto | Explicit dopant species list; overrides the 5 % abundance inference |
+| `--dops` | auto | Explicit dopant species list; overrides the 5 % abundance inference. `--dops None` = declare no dopants (e.g. keep LLTO `Li` as host) |
 | `--jobs` | `1` | Worker threads for the eight BEC file reads (I/O bound); raise to read the OUTCARs in parallel |
 | `--no-plot` | — | Skip PNG generation |
 | `--no-sticks` | — | Hide stick spectrum in plot |
@@ -618,6 +641,7 @@ The full NAC physics, validation rules, and output provenance are described in t
 | `--freq-min/max` | `0` / auto | Plot x-axis range (cm⁻¹) |
 | `--norm` | — | Normalise all spectra to the global maximum |
 | `--norm-each` | auto with `--offset` | Normalise each spectrum to its own maximum |
+| `--re-norm` | — | Re-normalise to the maximum *within* the `--freq-min`/`--freq-max` window rather than the full spectrum (composes with `--norm`/`--norm-each`; no-op without a custom window) |
 | `--offset` | `0.0` | Vertical spacing (waterfall); auto-applies `--norm-each` unless `--norm` is given |
 | `--sticks` | — | Show stick spectrum |
 | `--n-labels` | `10` | Prominence-selected peak labels per spectrum (waterfall only) |

@@ -2,71 +2,221 @@
 # -*- coding: utf-8 -*-
 
 r"""
-Standalone Raman spectrum plotter for RASCBEC output.
+plot_raman.py — standalone Raman spectrum plotter for RASCBEC output
+(single composition), and the shared plotting/physics library for this repo.
 
-Also importable:
-    from plot_raman import plot_raman_spectrum
+Author:
+  Phani Ravi Teja Nunna
 
-Physical Formulation and Methodological Background:
----------------------------------------------------
-The RASCBEC method evaluates Raman activities :math:`A_s` from first principles
-by computing finite-difference electric-field derivatives of the Born effective
-charge (BEC) tensors, contracted with mass-weighted Gamma-point phonon eigenvectors:
+License: GNU GENERAL PUBLIC LICENSE (GPL)
 
-.. math::
-    R_{s,ij} = \\frac{1}{4\\pi \\epsilon_0} \\sum_{t} \\sum_{k} \\frac{\\partial Z^*_{t,ik}}{\\partial \\mathcal{E}_j} \\frac{e_{t,k}^{(s)}}{\\sqrt{M_t}}
+This is a self-contained reference for the module: what it reads and
+produces, the physical model behind the intensities, every command-line
+option with its default, and the public API that compare_raman.py,
+RASCBEC_VASP.py and RASCBEC_phonopy.py import.
 
-The isotropic powder-averaged Raman activity is given by Placzek's invariants:
+Run with --help-ref to print this full reference from the command line
+(kept out of -h so that stays concise).
 
-.. math::
-    A_s = 45 \\bar{\\alpha}'^2 + 7 {\\gamma'}^2
+================================================================================
+1. WHAT IT DOES
+================================================================================
+Given one RASCBEC Raman CSV it
 
-In Raman spectroscopy, the detector records the Stokes scattered photon flux
-:math:`I_s(\\nu, T)`, not the raw quantum activity :math:`A_s`. Transition
-matrix elements introduce the harmonic zero-point coordinate amplitude (:math:`1/\\nu_s`),
-the thermal phonon occupation (Bose-Einstein factor :math:`n(\\nu_s, T) + 1`),
-and dipole radiation scattering (:math:`(\\nu_L - \\nu_s)^4`):
+  1. reads the calculated phonon modes (frequency + isotropic Raman activity),
+  2. optionally converts the raw Placzek activity to a physically meaningful
+     Stokes scattered intensity — see §3,
+  3. broadens each mode into a Lorentzian and sums them into a smooth
+     spectrum,
+  4. overlays the discrete stick spectrum, annotates the most prominent
+     peaks, and adds a publication-ready title (formula + T / laser /
+     broadening),
 
-.. math::
-    I_s(\\nu, T) \\propto \\frac{(\\nu_L - \\nu_s)^4}{\\nu_s}
-    \\left[ \\frac{1}{1 - \\exp\\left(-\\frac{h c \\nu_s}{k_B T}\\right)} \\right] A_s
+and saves a single PNG (or SVG with --vector) figure.
 
-Key Physical Relevance (e.g., LLTO vs. Na3PS4):
------------------------------------------------
-1. In molecular-like framework compounds such as Na3PS4, the spectrum is dominated
-   by high-frequency P-S stretching/breathing modes (~420 cm^-1). Low-frequency
-   cation modes (< 200 cm^-1) have negligible intrinsic polarizability derivatives,
-   so raw activity S(nu) plots appear qualitatively similar to experiment.
-2. In polar perovskite solid-state electrolytes such as Lithium Lanthanum Titanate
-   (LLTO: Li_{3x}La_{(2/3)-x}TiO3), low-frequency modes (< 300 cm^-1) involve large
-   displacements of polarizable La/Li cations coupled to collective TiO6 tilts.
-   Omitting the :math:`[n(\\nu_s, T) + 1] / \\nu_s` prefactor severely suppresses
-   low-frequency intensity by 4x to 7x relative to high-frequency Ti-O stretches
-   (500-600 cm^-1).
-3. By default, this updated module evaluates the full temperature-dependent Stokes
-   scattered intensity :math:`I(\\nu, T)` at T = 300 K using a 632.8 nm laser line,
-   accurately reproducing laboratory intensity distributions. The unweighted raw
-   Raman activity :math:`S(\\nu)` can still be plotted using ``--raw-act``.
+It is BOTH a standalone plotting CLI AND a shared plotting/physics library:
+compare_raman.py, RASCBEC_VASP.py and RASCBEC_phonopy.py import its helpers
+(Stokes conversion, Lorentzian, CSV reader, style, formula→mathtext, title
+builder, peak picker) so all figures in the repo use one consistent model.
 
-Usage:
-    python plot_raman.py                          # auto-uses the only CSV in cwd (T=300K, 632.8nm)
+Dependencies: numpy, matplotlib, scipy.signal.find_peaks.
+
+================================================================================
+2. QUICK START
+================================================================================
+    # Auto-uses the only CSV in the current directory (T = 300 K, 632.8 nm)
+    python plot_raman.py
+
+    # Explicit input file
     python plot_raman.py --dat LLTO_E0.02.csv
+
+    # Different temperature and a 532 nm laser line
     python plot_raman.py --dat LLTO_E0.02.csv --temp 280 --laser-wl 532
-    python plot_raman.py --dat LLTO_E0.02.csv --raw-act     # legacy S(nu) mode
+
+    # Legacy raw-activity mode (no 1/nu or thermal factors)
+    python plot_raman.py --dat LLTO_E0.02.csv --raw-act
+
+    # Wider Lorentzian (FWHM in THz)
     python plot_raman.py --dat LLTO_E0.02.csv --gamma 0.25
+
+    # Custom displayed frequency window
     python plot_raman.py --dat LLTO_E0.02.csv --freq-min 50 --freq-max 900
+
+    # Hide sticks, annotate 10 peaks, vector SVG output
     python plot_raman.py --dat LLTO_E0.02.csv --no-sticks --n-labels 10
     python plot_raman.py --dat LLTO_E0.02.csv --vector       # fast, publication SVG
     python plot_raman.py --dat LLTO_E0.02.csv --dpi 300      # faster raster PNG
-    python plot_raman.py --help
+
+    # Full self-contained reference (this text)
+    python plot_raman.py --help-ref
+
+================================================================================
+3. PHYSICAL MODEL — FROM RASCBEC OUTPUT TO PLOTTABLE INTENSITY
+================================================================================
+The RASCBEC method evaluates Raman activities A_s from first principles by
+computing finite-difference electric-field derivatives of the Born effective
+charge (BEC) tensors, contracted with mass-weighted Gamma-point phonon
+eigenvectors:
+
+    R_{s,ij} = (1/4πε0) Σ_t Σ_k ∂Z*_{t,ik}/∂E_j · e_{t,k}^{(s)} / √M_t
+
+The isotropic powder-averaged Raman activity is given by Placzek's
+invariants:
+
+    A_s = 45 α'² + 7 γ'²        (α' = symmetric, γ' = antisymmetric part)
+
+In Raman spectroscopy the detector records the Stokes scattered photon flux
+I_s(ν, T), not the raw quantum activity A_s. Transition matrix elements
+introduce the harmonic zero-point coordinate amplitude (1/ν_s), the thermal
+phonon occupation (Bose-Einstein factor n(ν_s, T) + 1), and dipole radiation
+scattering ((ν_L − ν_s)⁴):
+
+    I_s(ν, T) ∝  (ν_L − ν_s)⁴ / ν_s  ·  [ n(ν_s, T) + 1 ]  ·  A_s
+
+with
+
+    n(ν, T) = 1 / ( exp(h c ν / k_B T) − 1 )
+
+By default this module applies the full temperature-dependent Stokes
+conversion at DEFAULT_TEMP = 300 K with a DEFAULT_LASER_WL = 632.8 nm laser
+line, accurately reproducing laboratory intensity distributions. The
+unweighted raw Raman activity S(ν) can still be plotted using --raw-act.
+
+Why it matters:
+  * In molecular framework compounds (e.g. Na3PS4) the spectrum is dominated
+    by high-frequency P–S stretching/breathing modes (~420 cm^-1);
+    low-frequency cation modes (< 200 cm^-1) have negligible intrinsic
+    polarizability derivatives, so raw-activity plots already look
+    qualitatively experimental.
+  * In polar perovskite solid electrolytes (e.g. LLTO, Li3xLa(2/3−x)TiO3)
+    low-frequency modes (< 300 cm^-1) involve large displacements of
+    polarizable La/Li cations coupled to collective TiO6 tilts. Omitting the
+    [n(ν_s, T) + 1] / ν_s prefactor suppresses low-frequency intensity by
+    4×–7× relative to the high-frequency Ti–O stretches (500–600 cm^-1).
+
+Broadening: each mode is convolved with a symmetric Lorentzian of half-width
+--gamma (default 0.25 THz, converted internally to cm^-1 via THZCM1 ≈ 33.36).
+Tails from modes outside the displayed window are still included.
+
+To reproduce the Stokes conversion in a thesis/paper: cite the expression
+above with your T and laser wavelength (both reported in the figure title).
+
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+INPUT / OUTPUT
+  --dat FILE       Input CSV file (e.g. Li0.31La0.56TiO3_E0.02.csv).
+                   [the single CSV in the current directory]
+  --out NAME       Output image filename. [dat stem + .png, or .svg with
+                   --vector]
+  --vector         Write a resolution-independent SVG instead of PNG
+                   (faster and preferred for publication).
+  --dpi N          Raster DPI for PNG output (default: 600). Ignored with
+                   --vector.
+
+PHYSICAL MODEL
+  --temp T         Sample temperature in K for the Bose-Einstein factor.
+                   [300.0]
+  --laser-wl NM    Excitation laser wavelength in nm. [632.8]
+  --raw-act        Plot raw Raman activity S(ν) — skip 1/ν and the thermal
+                   Bose factors.
+  --gamma THZ      Lorentzian FWHM in THz (converted via THZCM1). [0.25]
+
+DISPLAYED FREQUENCY WINDOW (cm^-1)
+  --freq-min V     Lower x-axis limit. [0.0]
+  --freq-max V     Upper x-axis limit.
+                   [auto = highest mode rounded up to the nearest 50 cm^-1]
+
+STICK SPECTRUM
+  --no-sticks      Hide the stick spectrum. [sticks shown]
+
+PEAK LABELS
+  --n-labels N     Number of peak labels to annotate. [10]
+  --min-label-sep  Minimum cm^-1 separation between labelled peaks; a closer
+                   candidate is merged into the stronger peak. [10; 0 = off]
+  --prominence F   Prominence threshold (fraction of peak-to-baseline span)
+                   for peak detection. [0.01]
+
+TITLE / DECORATIONS
+  --title TEXT     Custom plot title (default: auto-generated). 'line1' or
+                   'line2' shows only the formula line or only the
+                   parameters line.
+  --grid {both,x,y,none}   Grid visibility. [both]
+  --x-line X ...   Vertical reference line(s) at these cm^-1 values.
+  --y-line Y ...   Horizontal reference line(s) at these y values.
+
+REFERENCE
+  --help-ref       Print the full self-contained reference (the module
+                   docstring) and exit. Not part of -h, to keep -h concise.
 
 Performance:
-    The stick spectrum is drawn as a single vectorized LineCollection (not one
-    line object per mode) and the Stokes conversion is vectorized, so plotting
-    stays fast even for multi-thousand-mode outputs. The remaining dominant cost
-    is the raster render (savefig), which scales with output size; use --vector
-    (resolution-independent SVG) or a lower --dpi for a faster / print-ready
-    result.
+    The stick spectrum is drawn as a single vectorized LineCollection (not
+    one line object per mode) and the Stokes conversion is vectorized, so
+    plotting stays fast even for multi-thousand-mode outputs. The remaining
+    dominant cost is the raster render (savefig), which scales with output
+    size; use --vector (resolution-independent SVG) or a lower --dpi for a
+    faster / print-ready result.
+
+================================================================================
+5. SHARED API  (imported by compare_raman.py, RASCBEC_VASP.py,
+                RASCBEC_phonopy.py)
+================================================================================
+Functions:
+  set_style(compact)                Publication-ready matplotlib rcParams
+  resolve_default_csv()             Locate the single CSV in the cwd
+  lorentzian(x, x0, A, gamma)       Symmetric Lorentzian (gamma in cm^-1)
+  activity_to_stokes_intensity()    Placzek activity → Stokes intensity
+                                    (1/ν, (ν_L−ν_s)⁴, Bose-Einstein factors)
+  read_raman_csv(path)              Read RASCBEC Raman CSV (4- or 3-column,
+                                    optional "# Key: value" metadata block)
+  formula_to_mathtext(f, dopants)   Stoichiometric formula → bold mathtext
+  select_title_line(t, which)       Pick 'line1'/'line2' of an auto title
+  build_raman_title(...)            Two-line publication title builder
+  select_labeled_peaks(...)         Prominence-based peak-label selection
+  plot_raman_spectrum(...)          The full single-spectrum plotting routine
+
+Constants:
+  THZCM1              1 THz in cm^-1 (33.356409519815204)
+  KB_CM1              Boltzmann constant kB in cm^-1/K (0.69503476)
+  DEFAULT_LASER_WL    632.8 nm
+  DEFAULT_TEMP        300.0 K
+  STICK_A / STICK_LW / STICK_MAX_FRAC
+                      Stick-spectrum alpha, linewidth, max-intensity fraction
+  ASPECT_RATIO        Golden-ratio (1.618) auto figure aspect
+  UWM_GOLD / UWM_GREY "Underwater Materials" title/label colours
+
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"A single Raman spectrum was computed from DFT phonon calculations using the
+RASCBEC workflow, which evaluates the isotropic powder Raman activity
+A_s = 45α'² + 7γ'² from finite-difference electric-field derivatives of the
+Born effective charge tensors contracted with the Gamma-point phonon
+eigenvectors. For comparison with experiment, each activity was converted to
+the Stokes scattered intensity I_s(ν) ∝ (ν_L − ν_s)⁴ ν_s⁻¹ [n(ν_s, T) + 1]
+A_s at T = 300 K with a 632.8 nm excitation, convolved with a Lorentzian of
+FWHM 0.25 THz, and plotted together with the underlying stick spectrum and
+prominence-selected peak labels."
 """
 
 import argparse
@@ -1056,6 +1206,10 @@ def parse_args():
     p.add_argument('--y-line', type=float, nargs='+', default=None, metavar='Y',
                    help='Draw a horizontal reference line at each of these '
                         'y-axis values (e.g. --y-line 1.0 0.5)')
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it '
+                        'concise.')
     return p.parse_args()
 
 
@@ -1065,6 +1219,9 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.help_ref:
+        print(__doc__.strip())
+        return
 
     dat_file = args.dat if args.dat is not None else str(resolve_default_csv())
 

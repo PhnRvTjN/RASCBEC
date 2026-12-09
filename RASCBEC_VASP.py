@@ -2,26 +2,17 @@
 # -*- coding: utf-8 -*-
 
 r"""
-Title: Calculation of Raman Activities from VASP DFPT Output Files
+RASCBEC_VASP.py — calculation of Raman activities from VASP DFPT output
+files using the RASCBEC method.
 
-Authors:
-  Rui Zhang               -- original RASCBEC method and script
-  Phani Ravi Teja Nunna   -- refactor and enhancements
+This is a self-contained reference for the script: what it reads and
+produces, the physical model behind the activities, every command-line
+option with its default, the required file layout, the conventions used
+for dopant roles and output naming, plus worked examples.
 
-Capabilities (beyond the original single-file tool):
-  * Auto atomic-mass lookup via pymatgen (no manual mass table)
-  * Variable mode count -- imaginary and acoustic modes filtered
-  * Subdirectory OUTCAR layout (./1/OUTCAR, ./m1/OUTCAR, ...)
-  * Chemistry-based output filenames derived from the POSCAR composition
-  * CSV metadata header (formula, dopants, file label, E-field)
-  * Auto-read EFIELD_PEAD from the OUTCAR
-  * Plot output with an auto-generated informative title
-  * Temperature / laser-wavelength Stokes-intensity options (--temp, --laser-wl)
-  * Basis-group and dopant roles (--bas, --dops) with base-formula reconstruction
-  * Vectorised Raman-activity loop (numpy einsum)
-  * Reverse-scan OUTCAR BEC reader
-  * --jobs parallel BEC file reads (thread pool; the reads are I/O bound)
-  * Existing output files are always overwritten (no flag required)
+Authorship:
+  Original author: Rui Zhang — RASCBEC method and original script.
+  Modifications: Phani Ravi Teja Nunna — refactor and enhancements.
 
 Date:
   2025-04-28  original (Rui Zhang)
@@ -35,28 +26,156 @@ Date:
               reverse-scan BEC reader, --temp/--laser-wl, shared two-line
               plot title
   2026-11-19  --jobs parallel BEC file reads
+  2026-12-08  docstring rewritten as a self-contained reference; added --help-ref flag
 
-License: GNU GENERAL PUBLIC LICENSE
+License: GNU GENERAL PUBLIC LICENSE (GPL)
 
 Cite: Zhang, Rui, et al. "RASCBEC: Raman spectroscopy calculation
 via born effective charge." Computer Physics Communications 307 (2025): 109425
 
-Description:
+Dependencies:
+  argparse, pathlib, re, numpy, pymatgen, plot_raman
+
+================================================================================
+1. WHAT IT DOES
+================================================================================
 Reads VASP DFPT output to calculate Raman activities per phonon mode
-using the RASCBEC method.
+using the RASCBEC method:
+
+  1. parses the POSCAR (structure, species counts; masses via pymatgen),
+  2. reads the Born Effective Charge (BEC) tensors from the eight
+     finite-difference OUTCAR subdirectories (§5),
+  3. builds the dZ*/dE tensor and evaluates the Raman activity per mode
+     with the VASP DFPT frequencies and mass-normalised eigenvectors,
+  4. writes a chemistry-named CSV (with a metadata header) and, unless
+     --no-plot, a broadened Raman spectrum PNG with an informative title,
+
+and always overwrites existing output files (no flag required).
+
+Capabilities (beyond the original single-file tool):
+  * Auto atomic-mass lookup via pymatgen (no manual mass table)
+  * Variable mode count — imaginary and acoustic modes filtered
+  * Subdirectory OUTCAR layout (./1/OUTCAR, ./m1/OUTCAR, ...)
+  * Chemistry-based output filenames derived from the POSCAR composition
+  * CSV metadata header (formula, dopants, file label, E-field)
+  * Auto-read EFIELD_PEAD from the OUTCAR
+  * Plot output with an auto-generated informative title
+  * Temperature / laser-wavelength Stokes-intensity options (--temp, --laser-wl)
+  * Basis-group and dopant roles (--bas, --dops) with base-formula reconstruction
+  * Vectorised Raman-activity loop (numpy einsum)
+  * Reverse-scan OUTCAR BEC reader
+  * --jobs parallel BEC file reads (thread pool; the reads are I/O bound)
 
 Key distinctions from RASCBEC_phonopy.py:
-- Phonon input is the flat VASP DFPT export (freqs_vasp.dat / eigvecs_vasp.dat),
-  not phonopy YAML; no irrep labels, no NAC multi-direction support
-  (use RASCBEC_phonopy.py for NAC).
-- VASP outputs frequencies already in cm-1 (no THz conversion needed).
-- VASP eigenvectors are already mass-normalised (no /sqrt(mass) step).
-- All other routines (BEC reading, dZ*/dE tensor, Raman activity, chemistry
-  metadata, CSV format, plotting) are identical to RASCBEC_phonopy.py.
+  * Phonon input is the flat VASP DFPT export (freqs_vasp.dat / eigvecs_vasp.dat),
+    not phonopy YAML; no irrep labels, no NAC multi-direction support
+    (use RASCBEC_phonopy.py for NAC).
+  * VASP outputs frequencies already in cm-1 (no THz conversion needed).
+  * VASP eigenvectors are already mass-normalised (no /sqrt(mass) step).
+  * All other routines (BEC reading, dZ*/dE tensor, Raman activity, chemistry
+    metadata, CSV format, plotting) are identical to RASCBEC_phonopy.py.
+
+================================================================================
+2. QUICK START
+================================================================================
+    # All defaults (E-field auto-read from ./1/OUTCAR)
+    python RASCBEC_VASP.py
+
+    # Fixed E-field and Lorentzian broadening
+    python RASCBEC_VASP.py --E 0.02 --gamma 0.2
+
+    # CSV only, no plot
+    python RASCBEC_VASP.py --no-plot
+
+    # Restrict the plotted frequency window (cm^-1)
+    python RASCBEC_VASP.py --freq-min 50 --freq-max 600
+
+    # Doped LLTO: normalise so Ti + Ga = 1
+    python RASCBEC_VASP.py --bas Ti+Ga --dops Y Ga
+
+    # LLTO: Li wrongly auto-detected as dopant -> declare no dopants
+    python RASCBEC_VASP.py --dops None
+
+    # Parallel BEC file reads
+    python RASCBEC_VASP.py --jobs 8
+
+    # Concise help / full reference
+    python RASCBEC_VASP.py --help
+    python RASCBEC_VASP.py --help-ref
+
+(existing output files are always overwritten — no flag required)
+
+================================================================================
+3. PHYSICAL MODEL / METHODOLOGY
+================================================================================
+The RASCBEC method evaluates the Raman activity of each phonon mode from
+the Born Effective Charge: the dZ*/dE tensor is built from the eight
+finite-difference BEC runs and contracted with the phonon eigenvector,
+yielding the isotropic powder Raman activity per mode.
+
+VASP-specific conventions (no conversions needed here):
+  * VASP outputs frequencies already in cm-1 (no THz conversion needed).
+  * VASP eigenvectors are already mass-normalised (no /sqrt(mass) step).
+  * Atomic masses are looked up automatically from pymatgen's Element
+    database; they are used only for display/metadata.
+
+Stokes intensity conversion (applied in plot_raman.py): the raw activity
+is converted to the Stokes scattering rate at temperature --temp (default
+300 K) and laser wavelength --laser-wl (default 632.8 nm) with the three
+factors (ν_L − ν_s)⁴, 1/ν_s, and [n(ν_s, T) + 1]; each mode is convolved
+with a symmetric Lorentzian of half-width --gamma (in THz, converted to
+cm-1 internally via THZCM1).
 
 E-field magnitude is read automatically from ./1/OUTCAR (EFIELD_PEAD tag);
-override with --E only to force a specific value.
+override with --E only to force a specific value. Note only ./1/OUTCAR
+(the unscaled reference) is used for the field — the rotated-field OUTCARs
+carry a sqrt(2)-scaled field.
 
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+PHYSICAL INPUT
+  --E V            EFIELD_PEAD magnitude in eV/Å.
+                   [auto-read from EFIELD_PEAD in ./1/OUTCAR]
+  --gamma THZ      Lorentzian FWHM in THz for spectral broadening;
+                   converted to cm^-1 internally via THZCM1. [0.25]
+  --temp T         Temperature in K for the Bose-Einstein factor. [300.0]
+  --laser-wl NM    Excitation laser wavelength in nm. [632.8]
+
+DISPLAYED FREQUENCY WINDOW (cm^-1)
+  --freq-min V     Lower x-axis limit of plot. [0.0]
+  --freq-max V     Upper x-axis limit of plot. [auto]
+
+CHEMISTRY / DOPANT ROLES (see §5)
+  --bas SPEC ...   Explicit basis species (or +-joined group, e.g. Ti+Ga)
+                   used as the concentration reference: normalised to one
+                   in the host formula and denominator for dopant
+                   x-values (x = n_dop / n_bas).
+                   [least-abundant host species]
+  --dops SPEC ...  Explicit dopant species list (e.g. --dops Ca Cl).
+                   `--dops None` (or none) declares NO dopants, bypassing
+                   auto-inference (e.g. keep Li as host in LLTO).
+                   [auto-inferred: species below 5% of supercell atoms]
+
+OUTPUT
+  --no-plot        Skip plot generation; write CSV only.
+  --no-sticks      Omit stick spectrum from plot.
+  --n-labels N     Number of peak labels to annotate on plot. [10]
+  --out-csv PATH   Output CSV path. [<chem>_E<E>.csv, see §5]
+  --out-png PATH   Output PNG path. [<chem>_E<E>.png, see §5]
+  (outputs always overwrite existing files — no --overwrite flag)
+
+PERFORMANCE
+  --jobs N         Worker threads for the eight BEC file reads (I/O bound).
+                   [1 (sequential); raise to read the OUTCARs in parallel]
+
+REFERENCE
+  --help-ref       Print the full self-contained reference (the module
+                   docstring) and exit. Not part of -h to keep it concise.
+
+================================================================================
+5. REQUIRED FILES, OUTPUT NAMING, DOPANT ROLES, BASE FORMULA
+================================================================================
 Required files (in the working directory):
   POSCAR             -- structure file
   ./1/OUTCAR         -- BEC, E-field along unrotated +
@@ -71,7 +190,7 @@ Required files (in the working directory):
   eigvecs_vasp.dat   -- mass-normalised eigenvectors, shape (3N x N_modes)
 
 Output naming (chemistry-based, derived from POSCAR; no directory tags):
-  <formula>[_<dopantpart>...]_E<E>.csv / .png
+    <formula>[_<dopantpart>...]_E<E>.csv / .png
   undoped Na3PS4, E=0.02  -> Na3PS4_E0.02.csv
   Ca+Cl co-doped Na3PS4   -> Na3PS4_Ca01-Cl06_E0.02.csv
 
@@ -79,6 +198,10 @@ Dopant roles (--bas / --dops)
 -----------------------------
 Explicit --bas / --dops values take precedence over automatic inference
 (dopants = species below 5 % of the supercell atoms, DOPANT_THRESHOLD).
+--dops is a full role override: `--dops None` (or none) declares NO dopants
+(auto-inference is bypassed, every species becomes host -- e.g. keep Li as a
+host in LLTO); `--dops <Species> ...` declares exactly which are dopants;
+omit --dops entirely to let auto-inference run.
 When --bas is given, it defines the host-formula normalization AND the
 denominator for the dopant x-values (x = n_dopant / n_bas), e.g.
 Li5La9Ti16O48 --bas Ti -> Li0.31La0.56TiO3. When omitted, the
@@ -111,18 +234,21 @@ CSV metadata header (parsed by compare_raman.py & plot_raman.py):
   ...
   (the Irrep column is absent -- VASP .dat inputs carry no irreps.yaml)
 
-Dependencies:
-  argparse, pathlib, re, numpy, pymatgen, plot_raman
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"The Raman activity of each phonon mode was computed from VASP DFPT output
+using the RASCBEC workflow: the Born Effective Charge tensors obtained from
+finite-difference electric-field calculations (EFIELD_PEAD = <E> eV/Å,
+rotated-field protocol) were differentiated with respect to the field and
+contracted with the mass-normalised DFPT eigenvectors to yield the
+isotropic powder Raman activity per mode. For comparison with experiment,
+each activity was converted to the Stokes scattering intensity at
+T = <T> K with a <λ> nm excitation and convolved with a Lorentzian of
+FWHM <gamma> THz."
 
-Usage:
-  python RASCBEC_VASP.py                          # all defaults
-  python RASCBEC_VASP.py --E 0.02 --gamma 0.2
-  python RASCBEC_VASP.py --no-plot
-  python RASCBEC_VASP.py --freq-min 50 --freq-max 600
-  python RASCBEC_VASP.py --bas Ti+Ga --dops Y Ga  # doped LLTO, Ti+Ga = 1
-  python RASCBEC_VASP.py --jobs 8                 # parallel BEC file reads
-  python RASCBEC_VASP.py --help
-  (existing output files are always overwritten -- no flag required)
+(Cite: Zhang, Rui, et al. "RASCBEC: Raman spectroscopy calculation via
+born effective charge." Computer Physics Communications 307 (2025): 109425.)
 """
 
 import argparse
@@ -206,7 +332,10 @@ def parse_args():
     p.add_argument('--dops', nargs='+', default=None,
                    help='Explicit dopant species list, e.g. --dops Ca Cl. '
                         'Overrides automatic dopant inference '
-                        '(species below 5 %% of the supercell atoms).')
+                        '(species below 5 %% of the supercell atoms). '
+                        'Pass --dops None (or none) to declare NO dopants '
+                        'explicitly, bypassing auto-inference (e.g. LLTO, '
+                        'where Li must be treated as host).')
     p.add_argument('--no-plot', action='store_true',
                    help='Skip plot generation; write CSV only')
     p.add_argument('--no-sticks', action='store_true',
@@ -222,6 +351,9 @@ def parse_args():
                    help='Number of worker threads for the eight BEC file reads '
                         '(I/O bound). Default: 1 (sequential); raise to read '
                         'the OUTCARs in parallel (e.g. --jobs 8).')
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
     return p.parse_args()
 
 
@@ -787,6 +919,35 @@ def split_basis(bas_species):
     return members
 
 
+def resolve_dops(dop_species):
+    """
+    Normalize the raw ``--dops`` CLI value into the dopant list handed to
+    :func:`build_chemistry_metadata`.
+
+    Distinction that matters downstream:
+
+    - ``None``  -> role unspecified; auto-inference from atomic fraction runs.
+    - ``[]``    -> explicit no-dopants declaration; auto-inference is
+      fully bypassed (this is what ``--dops None`` / ``--dops none``
+      produces).
+
+    Case-insensitive ``None`` / ``none`` tokens are dropped from the list
+    (with any other entries), so ``--dops None`` and ``--dops Ga None``
+    both behave as expected.
+
+    Parameters
+    ----------
+    dop_species : list of str or None -- raw ``args.dops`` value.
+
+    Returns
+    -------
+    list of str -- the dopant list (possibly empty). ``None`` is returned
+    only when no ``--dops`` flag was given at all.
+    """
+    if dop_species is None:
+        return None
+    return [sp for sp in dop_species if sp.strip().lower() not in ('none', '')]
+
 def validate_chemistry_roles(species_names, bas_species, dop_species):
     """
     Validate chemistry-role overrides before they are consumed downstream.
@@ -871,7 +1032,9 @@ def build_chemistry_metadata(species_names, species_n,
         reference, e.g. ``Ti+Ga`` normalizes ``Ti + Ga`` to one.
     dop_species : list of str or None, optional
         Explicit dopant list. When provided, it fully overrides automatic
-        dopant inference.
+        dopant inference. An empty list (e.g. from ``--dops None``) is a
+        deliberate no-dopants declaration -- auto-inference is bypassed and
+        every species is treated as host. ``None`` means unspecified.
 
     Returns
     -------
@@ -892,7 +1055,8 @@ def build_chemistry_metadata(species_names, species_n,
     validate_chemistry_roles(species_names, bas_species, dop_species)
 
     species_count_map = {name: int(count) for name, count in zip(species_names, species_n)}
-    explicit_dops = list(dop_species) if dop_species else None
+    # None = no --dops flag (auto-infer); [] = explicit no-dopants override.
+    explicit_dops = list(dop_species) if dop_species is not None else None
 
     if explicit_dops is not None:
         dop_names = list(explicit_dops)
@@ -1012,6 +1176,9 @@ def raman_filename(chem, E):
 
 def main():
     args = parse_args()
+    if args.help_ref:
+        print((__doc__ or "").strip())
+        return
 
     # --- 1. Structure ---
     print("\n" + "=" * 70)
@@ -1029,7 +1196,7 @@ def main():
     # --- 3. Derive naming and metadata from POSCAR composition ---
     chem = build_chemistry_metadata(
         species_names, species_n,
-        bas_species=args.bas, dop_species=args.dops)
+        bas_species=args.bas, dop_species=resolve_dops(args.dops))
     formula   = chem["formula"]
     dopants   = chem["dopants"]
     base_name = raman_filename(chem, E)

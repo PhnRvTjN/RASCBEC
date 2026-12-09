@@ -2,89 +2,232 @@
 # -*- coding: utf-8 -*-
 
 r"""
-compare_raman.py -- Overlay Raman spectra from multiple RASCBEC CSV files.
+compare_raman.py — overlay and compare Raman spectra from multiple RASCBEC CSV
+files (single composition matrix or a mixed set of compositions, structural
+variants, and doped samples) in a publication-ready figure.
 
-Reads the 4-column CSV format produced by the updated RASCBEC_phonopy.py
-(Mode, Freq_cm-1, Activity, Irrep) and is backwards-compatible with the old
-3-column format (no Irrep column).
+Author:
+  Phani Ravi Teja Nunna
 
-Physical Background and Stokes Conversion:
-------------------------------------------
-The raw quantity output by RASCBEC is the Placzek isotropic powder Raman activity:
+License: GNU GENERAL PUBLIC LICENSE (GPL)
 
-.. math::
-    A_s = 45 \\bar{\\alpha}'^2 + 7 {\\gamma'}^2 \\propto \\left| \\frac{\\partial \\alpha}{\\partial Q_s} \\right|^2
+This is a self-contained reference for the script: what it reads and produces,
+the physical model behind the intensities, every command-line option with its
+default, the conventions used for trace labels, ordering, normalisation, and
+output naming, plus worked examples.
 
-In experimental Raman spectroscopy, the detector records the Stokes scattered
-photon rate :math:`I_s(\\nu, T)`, which incorporates the harmonic zero-point
-coordinate amplitude (:math:`1/\\nu_s`), the thermal Bose-Einstein phonon
-population factor (:math:`n(\\nu_s, T) + 1`), and the dipole radiation term
-(:math:`(\\nu_L - \\nu_s)^4`):
+================================================================================
+1. WHAT IT DOES
+================================================================================
+For each input RASCBEC CSV it
 
-.. math::
-    I_s(\\nu, T) \\propto \\frac{(\\nu_L - \\nu_s)^4}{\\nu_s}
-    \\left[ \\frac{1}{1 - \\exp\\left(-\\frac{h c \\nu_s}{k_B T}\\right)} \\right] A_s
+  1. reads the calculated phonon modes (frequency + isotropic Raman activity),
+  2. converts the raw Placzek activity to a physically meaningful intensity
+     (Stokes scattering rate) — see §3,
+  3. broadens each mode into a Lorentzian and sums them into a smooth spectrum,
+  4. overlays all spectra on one axis, or stacks them as a "waterfall"
+     (--offset) for side-by-side peak-position / shape comparison,
 
-Why this matters for multi-composition comparisons:
-1. In molecular-like framework compounds such as Na3PS4, the spectra are dominated
-   by high-frequency P-S stretching modes (~420 cm^-1). Low-frequency cation
-   motions (< 200 cm^-1) have negligible intrinsic activity, so comparing raw
-   activity curves S(nu) looks qualitatively similar to experiment.
-2. In polar perovskite solid-state electrolytes such as Lithium Lanthanum Titanate
-   (LLTO: Li_{3x}La_{(2/3)-x}TiO3), low-frequency modes (< 300 cm^-1) involve
-   large-amplitude translations of polarizable La/Li cations coupled to collective
-   TiO6 tilts. Omitting the :math:`[n(\\nu_s, T) + 1] / \\nu_s` factor suppresses
-   low-frequency intensity by 4x to 7x relative to high-frequency Ti-O stretches
-   (500-600 cm^-1).
-3. By default, this updated script converts all input CSV activities to physical
-   Stokes scattered intensities at T = 300 K (632.8 nm laser line), directly
-   matching experimental multi-composition waterfall comparisons. Raw activity
-   comparison remains available via ``--raw-act``.
+and saves a single PNG (or SVG with --vector) figure.
 
-Backwards Compatibility with Legacy CSVs:
------------------------------------------
-No changes to existing CSV files are needed. The script parses existing 3- or
-4-column CSVs (with or without a trailing comment-header metadata block) and
-computes the thermal Stokes weights on the fly.
+Input file formats (both supported, no conversion needed):
+  * 4-column CSV:  Mode, Freq_cm-1, Activity, Irrep   (current RASCBEC_phonopy)
+  * 3-column CSV:  Mode, Freq_cm-1, Activity          (legacy)
+  * an optional leading "# Key: value" comment block is read as metadata
+    (Formula, Dopants, E_field, …) and drives the auto-generated title and
+    trace labels.
 
-Constraints and Layout:
------------------------
-- Frequency window: --freq-min defaults to 0 and --freq-max defaults to the
-  highest mode rounded up to the nearest 50 cm^-1 (same as
-  plot_raman.py). A zoom window must be a valid min < max range that overlaps
-  the data; otherwise the auto range is used (a note is printed).
-- --offset > 0 automatically applies --norm-each if no norm flag is given.
-- Peak labels are shown ONLY in offset (waterfall) mode; default --n-labels 10.
-  Peaks are selected by prominence (not raw height) and kept at least
-  --min-label-sep (default 10) cm^-1 apart; a candidate inside that window of a
-  stronger peak is merged into it (split-Lorentzian shoulder) and dropped.
-- If no input files are given, every *.csv in --dir (default: cwd) is used.
-- In --offset (waterfall) mode, trace labels are drawn on the right of each
-  trace (no legend), mirroring plot_raman_waterfall.py; without --offset the
-  same labels go into a standard legend box in the upper-right corner instead.
-  In waterfall mode each trace label sits --offset above the spectrum's
-  intensity at the label's x position.
-  Colours use the hue-sorted tab10 / turbo logic.
+Output filename (unless --out is given):
+    compare_<formula|mixed>_<stokes|activity>_<norm>.png
+  where <norm> ∈ {abs, enorm, gnorm, enorm_w, gnorm_w} — see §5.
 
-Usage:
-    # Waterfall with Stokes conversion (T=300 K, default), all *.csv in cwd
+================================================================================
+2. QUICK START
+================================================================================
+    # All *.csv in the current directory, waterfall at T = 300 K
     python compare_raman.py --offset 0.4
 
-    # Comparing columnar vs rock-salt LLTO arrangements
+    # Explicit files, columnar vs rock-salt LLTO arrangements
     python compare_raman.py C-210-79_E0.02.csv R-616-59_E0.02.csv --offset 0.4
+
+    # Every *.csv in a specific folder, sorted by composition
+    python compare_raman.py --dir ~/Desktop/LLT_New/10_rerascbec --offset 0.4
+
+    # Overlay with raw Placzek activity (no 1/nu or thermal factors)
+    python compare_raman.py *.csv --raw-act
 
     # Variable temperature comparison
     python compare_raman.py *.csv --offset 0.4 --temp 100
     python compare_raman.py *.csv --offset 0.4 --temp 600
 
-    # Legacy raw Raman activity S(nu) mode (no 1/nu or thermal factors)
-    python compare_raman.py *.csv --offset 0.4 --raw-act
+    # Match an experiment with a 100 cm^-1 Raman filter cutoff: show only
+    # >= 100 cm^-1 and re-normalize to the in-window maximum
+    python compare_raman.py *.csv --freq-min 100 --norm --re-norm
 
-    # Explicit global normalisation (preserves relative intensity between systems)
-    python compare_raman.py *.csv --norm --offset 0.4
+    # Custom laser line (e.g. 532 nm green) and vector output
+    python compare_raman.py *.csv --offset 0.4 --laser-wl 532 --vector
 
-    # Custom laser excitation wavelength (e.g. 632.8 nm HeNe)
-    python compare_raman.py *.csv --offset 0.4 --laser-wl 632.8
+================================================================================
+3. PHYSICAL MODEL — FROM RASCBEC OUTPUT TO PLOTTABLE INTENSITY
+================================================================================
+RASCBEC outputs the Placzek isotropic powder Raman activity
+
+    A_s = 45 α'² + 7 γ'²  ∝  | ∂α/∂Q_s |²            (α = molecular polarizability)
+
+The experimental Stokes-scattered photon rate at frequency ν is
+
+    I_s(ν, T) ∝  (ν_L − ν_s)⁴ / ν_s  ·  [ n(ν_s, T) + 1 ]  ·  A_s
+
+with the three extra factors the detector actually sees:
+  * (ν_L − ν_s)⁴   — dipole radiation / laser-frequency term (ν_L = laser),
+  * 1 / ν_s         — harmonic zero-point coordinate amplitude,
+  * n(ν_s, T) + 1   — Bose-Einstein phonon population (+1 for spontaneous).
+
+By default this script applies all three (T = 300 K, 632.8 nm laser), so
+compositions are compared on the same physical footing as an experiment.
+Why it matters:
+  * In molecular framework compounds (e.g. Na3PS4) the spectrum is dominated by
+    high-frequency stretching modes (~400–500 cm^-1); low-frequency cation
+    motions (< 200 cm^-1) are weak, so raw activity already looks experimental.
+  * In polar perovskite solid electrolytes (e.g. LLTO, Li3xLa(2/3−x)TiO3) the
+    low-frequency region (< 300 cm^-1) involves large-amplitude, highly
+    polarizable cation translations coupled to TiO6 tilts. Dropping the
+    [n(ν,T)+1]/ν_s factor suppresses those bands by ~4–7× relative to the
+    high-frequency Ti–O stretches, badly misweighting the figure.
+
+To reproduce raw activity in a thesis/paper: use --raw-act and cite A_s directly.
+To reproduce the Stokes conversion: cite the expression above with your T and
+laser wavelength (both reported in the figure title / parameter line).
+
+Broadening: each mode is convolved with a symmetric Lorentzian of half-width
+--gamma (default 0.25 THz ≈ 8.34 cm^-1, converted internally via THZCM1).
+Tails from modes outside the displayed window are still included.
+
+================================================================================
+4. COMMAND-LINE OPTIONS  (default in brackets)
+================================================================================
+INPUT / OUTPUT
+  files            CSV files to compare (shell globs OK). [none → all *.csv in --dir]
+  --dir DIR        Folder to scan for *.csv when no files are given. [.]
+  --out NAME       Output filename (extension inferred). [auto, see §1]
+  --vector         Write SVG (resolution-independent) instead of PNG.
+  --dpi N          Raster resolution for PNG. [600; ignored for SVG]
+
+PHYSICAL MODEL
+  --temp T         Temperature in K for the Bose-Einstein factor. [300.0]
+  --laser-wl NM    Excitation laser wavelength in nm. [632.8]
+  --raw-act        Plot raw activity S(ν) — skip 1/ν and the thermal factors.
+  --gamma THZ      Lorentzian FWHM in THz. [0.25]
+
+DISPLAYED FREQUENCY WINDOW (cm^-1)
+  --freq-min V     Lower x-limit. [0.0]
+  --freq-max V     Upper x-limit. [auto: highest mode rounded up to 50 cm^-1]
+                   (a window that is inverted or misses the data falls back to
+                    auto with a printed note)
+
+NORMALIZATION
+  --norm           Normalize all spectra to the global maximum.
+  --norm-each      Normalize each spectrum to its own maximum. (default w/ --offset)
+  --re-norm        Re-normalize to the maximum INSIDE the --freq-min/max window
+                   instead of the full spectrum (composes with the above).
+                   No-op without a custom window (a note is printed).
+  [none]           Absolute intensities (no scaling).
+
+WATERFALL (STACKING)
+  --offset V       Vertical spacing between stacked spectra. [0 = overlaid]
+                   Implies --norm-each unless --norm is given.
+  --sticks         Overlay the discrete stick spectrum under each composition.
+
+PEAK LABELS  (waterfall mode only)
+  --n-labels N     Number of peak-frequency labels per trace. [10; 0 = off]
+  --min-label-sep  Min cm^-1 between labelled peaks. [10]
+  --prominence F   Peak-detection prominence threshold (fraction). [0.01]
+  --label-xfree F  Inset of the trace label from the right edge (fraction). [0.2]
+
+LABELS / TITLE / DECOR
+  --labels ...     Custom labels, one per file in order.
+  --title TEXT     Custom title; 'line1'/'line2' selects an auto line; '' omits.
+  --grid {both,x,y,none}   Grid visibility. [x]
+  --figsize W [H]  Figure size in inches (1 value = square). [auto]
+  --x-line X ...   Vertical reference line(s) at these cm^-1.
+  --y-line Y ...   Horizontal reference line(s) at these values.
+
+PERFORMANCE
+  --jobs N         Worker processes for Lorentzian broadening. [auto =
+                   min(#files, CPUs); 1 = sequential]
+
+================================================================================
+5. CONVENTIONS YOU SHOULD KNOW
+================================================================================
+* Trace labels — disambiguation ladder (most → least specific):
+  - Undoped trace:   the stoichiometric formula in bold mathtext, e.g.
+                     Li0.12La0.62TiO3  →  $Li_{0.12}La_{0.62}TiO3$.
+  - Doped trace:      the dopants are folded into the stoichiometric formula
+                     (e.g. Li0.33La0.56TiO3 + Y,Ga →
+                     $Li_{0.33+y}La_{0.56-x}Y_xTi_{1-y}Ga_yO3$), with the
+                     numeric fraction legend (x_Y=…, y_Ga=…) on the next line.
+  - Structural variants of the SAME composition (e.g. 27-1 and 78-1 are both
+                     Li0.12La0.62TiO3) are told apart by the run-ID header in
+                     parentheses, e.g. Li0.12La0.62TiO3 (27-1) vs (78-1).
+  - The E-field is only appended when it actually differs between samples
+    ("| E=0.02 eV/Å"); when every sample shares one E it is omitted.
+  - If every trace is the same composition at the same E (a pure run-ID
+    matrix), the bare run-ID is used as the whole label (C-210-79, R-616-59).
+  - A warning is printed whenever any two traces end up with the same label.
+
+* Ordering — when files come from --dir (a folder glob), traces are sorted by
+  base composition (parsed formula, so Li0.12 < Li0.31 < Li0.9 and doping at
+  any site orders correctly), then by label. Explicitly-passed files and a
+  custom --labels list keep the order you give them.
+
+* Normalization modes (→ output suffix / y-axis wording):
+  - abs     absolute, no scaling
+  - enorm   per-spectrum max        ("normalized per spectrum")
+  - gnorm   global max             ("normalized to global max")
+  - enorm_w per-spectrum, in-window ("…per spectrum in window")   [--re-norm]
+  - gnorm_w global, in-window       ("…global max in window")     [--re-norm]
+
+* Waterfall layout — each trace sits on its own baseline; the label is drawn
+  to the right, just above the trace (no background fill, so light colours keep
+  their contrast). Peak labels are chosen by prominence, not raw height, and a
+  weak shoulder within --min-label-sep of a stronger peak is merged into it.
+
+* Colour — traces are coloured in hue order from tab10 (or turbo when there
+  are ≥10 traces) for maximum contrast between neighbours.
+
+================================================================================
+6. THESIS / PAPER METHODOLOGY SNIPPET (adaptable)
+================================================================================
+"Raman spectra were computed from DFT phonon calculations using the RASCBEC
+workflow, which evaluates the full first-order and (for non-centrosymmetric
+cells) second-order Raman tensors on a dense q-mesh and returns the isotropic
+powder activity A_s = 45α'² + 7γ'² per phonon mode. For comparison with
+experiment, each activity was converted to the Stokes scattering intensity
+I_s(ν) ∝ (ν_L − ν_s)⁴ ν_s⁻¹ [n(ν_s, T) + 1] A_s at T = 300 K with a
+632.8 nm excitation, convolved with a Lorentzian of FWHM 0.25 THz, and
+normalized [per spectrum / to the global maximum / to the in-window maximum].
+Peak positions and relative intensities of the compositions were then
+compared in a single overlay/waterfall plot."
+
+================================================================================
+7. EXAMPLES
+================================================================================
+    # Overlay several compositions with global normalization
+    python compare_raman.py A_E0.02.csv B_E0.02.csv C_E0.02.csv --norm
+
+    # Waterfall peak-position comparison, per-spectrum normalization
+    python compare_raman.py *.csv --offset 0.4 --norm-each
+
+    # Focus on the high-frequency fingerprint region only
+    python compare_raman.py *.csv --freq-min 350 --freq-max 650 --offset 0.4
+
+    # Compare raw activity vs Stokes side by side (run twice)
+    python compare_raman.py *.csv --raw-act --offset 0.4
+    python compare_raman.py *.csv --offset 0.4
+
+    # Vector (SVG) figure at high detail, custom label set
+    python compare_raman.py A.csv B.csv --vector \
+        --labels "LLTO-27" "LLTO-78" "LLTO-Y/Ga"
 """
 
 import argparse
@@ -283,18 +426,26 @@ def filename_fallback(filepath: Union[str, Path]) -> Tuple[str, str]:
     """
     Extract (chem_tag, efield) from a chemistry-based filename as a fallback.
 
+    The tag is everything before the first E-field token (an ``E``-prefixed
+    numeric token) and the e-field is that token's value; any trailing tokens
+    after the E-field (run suffixes) are dropped from the tag.
+
     Examples:
         Na3PS4_E0.02.csv -> ('Na3PS4', '0.02')
         C-210-79_E0.02.csv -> ('C-210-79', '0.02')
+        C-214-79_E0.02_NAC.csv -> ('C-214-79', '0.02')
     """
     stem = Path(filepath).stem
     inner = stem[6:] if stem.startswith('raman_') else stem
-    parts = inner.rsplit('_', 1)
-    if len(parts) == 2:
-        tag, last = parts
-        efield = last.lstrip('Ee') if last[:1].lower() == 'e' else ''
-        if efield:
-            return tag, efield
+    tokens = inner.split('_')
+    for i, tok in enumerate(tokens):
+        if tok.lower().startswith('e') and len(tok) > 1:
+            val = tok[1:]
+            try:
+                float(val)
+            except ValueError:
+                continue
+            return '_'.join(tokens[:i]), val
     return inner, ''
 
 
@@ -330,7 +481,8 @@ DOPANT_LETTERS = "xyzwuv"
 def dopant_fraction_label(meta: Dict) -> str:
     """Mathtext dopant-fraction legend for a trace label.
 
-    Parses the ``"Sp=val Sp=val ..."``, ``dopants`` metadata and renders
+    Parses the ``"Sp=val Sp=val ..."``, ``dopants`` metadata and renders the
+    fractions on a single line, comma-separated:
     ``$x_{Ca}=0.125$, $y_{Cl}=0.0625$`` (the letter is subscripted on the
     dopant element, then its value). Returns ``''`` when there are no dopants.
     """
@@ -346,25 +498,78 @@ def dopant_fraction_label(meta: Dict) -> str:
             continue
     if not pairs:
         return ''
-    return "\n".join(
+    return ", ".join(
         f"$\\mathbf{{{letters[i]}}}_{{{sp}}}={val:.2f}$" for i, (sp, val) in enumerate(pairs))
 
 
-def build_legend_labels(all_meta: List[Dict], files: List[str]) -> Tuple[List[str], bool]:
-    """Build trace labels, appending the E-field when chemistry labels collide.
+def _dopants_key(meta: Dict) -> str:
+    """Canonicalised dopants string for identity comparison (order-insensitive)."""
+    return " ".join(
+        f"{k}={v}" for k, v in sorted(
+            (entry.split('=', 1) for entry in (meta.get('dopants', '') or '').split()
+             if '=' in entry)))
 
-    The E-field suffix is only added when two or more spectra share the same
-    chemistry label; it does not guarantee the final labels are unique (if the
-    E-fields also coincide, the labels remain identical).
+
+def build_legend_labels(all_meta: List[Dict], files: List[str]) -> Tuple[List[str], bool, List[Optional[str]]]:
+    """Build trace labels, keeping members of a colliding group unique.
+
+    Traces sharing an identical chemistry label -- e.g. several structural
+    variants of the same composition (27-1 and 78-1 are both
+    Li0.12La0.62TiO3) -- need disambiguation. The E-field suffix is the LAST
+    resort: it is added only when the E-field actually differs across the
+    samples (``len(set(E)) > 1``). When every sample shares one E-field the
+    suffix carries no information and is omitted, so disambiguation falls to
+    the filename header (run ID):
+
+    - a group spanning *every* trace (identical chemistry across the board,
+      e.g. a C-210-79 vs R-616-59 run-ID matrix) keeps the bare filename
+      header as the most readable label (``C-210-79``);
+    - a partial group (mixed comparison: some compositions have several
+      structures alongside other compositions) keeps the chemistry label and
+      appends the header in parentheses (``Li0.12La0.62TiO3 (27-1)``).
+
+    Returns
+    -------
+    labels : list of str
+    efield_in_legend : bool -- an E-field suffix was appended to some labels.
+    tags : list of str or None -- the filename header used to disambiguate
+        each trace (None when the trace is unique within its group).
     """
     chem_labels = [chem_label(m, f) for m, f in zip(all_meta, files)]
     efields = [get_efield(m, f) for m, f in zip(all_meta, files)]
-    efield_in_legend = len(set(chem_labels)) < len(chem_labels)
-    if efield_in_legend:
-        labels = [f"{c} | E={e} eV/Å" if e else c for c, e in zip(chem_labels, efields)]
-    else:
-        labels = chem_labels
-    return labels, efield_in_legend
+    distinct_efields = set(e for e in efields if e)
+
+    # The E-field suffix is only meaningful when it actually differs between
+    # samples; if every sample shares one E-field it disambiguates nothing
+    # and is dropped (run-ID header takes over).
+    efield_in_legend = len(distinct_efields) > 1
+
+    # Group traces by (chemistry label, E field) when the E-field matters,
+    # else by chemistry label alone. Members of a group with more than one
+    # trace are indistinguishable by chemistry and need the filename header.
+    key_of = (lambda c, e: (c, e)) if efield_in_legend else (lambda c, e: (c,))
+    groups: Dict[tuple, List[int]] = {}
+    for i, key in enumerate(map(key_of, chem_labels, efields)):
+        groups.setdefault(key, []).append(i)
+
+    n = len(files)
+    same_dopants = len(set(_dopants_key(m) for m in all_meta)) == 1
+    labels = []
+    tags: List[Optional[str]] = [None] * n
+    for i, (c, e) in enumerate(zip(chem_labels, efields)):
+        base = f"{c} | E={e} eV/Å" if (efield_in_legend and e) else c
+        members = groups[key_of(c, e)]
+        if len(members) > 1:
+            header = filename_fallback(files[i])[0]
+            if len(members) == n and same_dopants:
+                # A single group covers everything (legacy tag mode): the
+                # bare run-ID header is the most readable label.
+                base = header
+            else:
+                base = f"{base} ({header})"
+            tags[i] = header
+        labels.append(base)
+    return labels, efield_in_legend, tags
 
 
 def build_output_name(all_meta: List[Dict], norm_mode: str, raw_act: bool) -> str:
@@ -381,10 +586,12 @@ def build_output_name(all_meta: List[Dict], norm_mode: str, raw_act: bool) -> st
 # ---------------------------------------------------------------------------
 
 def parse_args():
+    # The full module docstring is a self-contained reference; keep it out of
+    # ``-h`` (it would flood the terminal) and expose it via a dedicated flag
+    # below instead.
     p = argparse.ArgumentParser(
         description='Compare Raman spectra from multiple RASCBEC CSV files with Stokes thermal conversion.',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__)
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     # --- input / output ---
     p.add_argument('files', nargs='*',
                    help='Input CSV files (shell glob patterns accepted). '
@@ -419,7 +626,8 @@ def parse_args():
 
     # --- physical model (what is plotted and under what conditions) ---
     p.add_argument('--temp', type=float, default=DEFAULT_TEMP,
-                   help='Sample temperature in K for Bose-Einstein factor (default: 350.0 K)')
+                   help=f'Sample temperature in K for the Bose-Einstein factor '
+                        f'(default: {DEFAULT_TEMP:g} K)')
     p.add_argument('--laser-wl', type=float, default=DEFAULT_LASER_WL,
                    help='Excitation laser wavelength in nm '
                         f'(default: {DEFAULT_LASER_WL:g} nm)')
@@ -444,6 +652,12 @@ def parse_args():
     norm.add_argument('--norm-each', action='store_true',
                       help='Normalize each spectrum to its own maximum '
                            '(pure peak-shape / position comparison; default when --offset is given)')
+    p.add_argument('--re-norm', action='store_true',
+                   help='Re-normalize each spectrum (or the global set) to the '
+                        'maximum WITHIN the displayed --freq-min/--freq-max '
+                        'window instead of over the full spectrum. Only takes '
+                        'effect when a custom window is given; with the auto '
+                        'window it is a no-op. Composes with --norm/--norm-each.')
 
     # --- waterfall ---
     p.add_argument('--offset', type=float, default=0.0,
@@ -500,6 +714,12 @@ def parse_args():
     p.add_argument('--y-line', type=float, nargs='+', default=None, metavar='Y',
                    help='Draw a horizontal reference line at each of these '
                         'y-axis values (e.g. --y-line 1.0 0.5)')
+    # The full module docstring is a self-contained reference for the script.
+    # It is deliberately kept OUT of ``-h`` (which would flood the terminal);
+    # ``--help-ref`` prints it and exits.
+    p.add_argument('--help-ref', action='store_true',
+                   help='Print the full self-contained reference (the module '
+                        'docstring) and exit. Not part of -h to keep it concise.')
     return p.parse_args()
 
 
@@ -530,6 +750,53 @@ def load_all(files: List[str]):
         all_irreps.append(irreps)
         all_meta.append(meta)
     return all_freqs, all_acts, all_irreps, all_meta
+
+
+def composition_sort_key(meta: Dict, filepath: Union[str, Path]) -> tuple:
+    """Sort key for a trace's base composition (its formula, or the tag).
+
+    Traces of the same composition (different structural variants, dopants,
+    or E fields) share the key, so they group together.
+
+    The formula is parsed into an ordered list of (element, coefficient)
+    pairs, and the full pair list is used as the comparison key.  This
+    handles stoichiometry changes at *any* position in the formula, not
+    just the first element:
+
+    - ``Li0.12La0.62TiO3`` → ``[('li',0.12), ('la',0.62), ('ti',1.0), ('o',3.0)]``
+    - ``Li0.31La0.56TiO3`` → ``[('li',0.31), ('la',0.56), ('ti',1.0), ('o',3.0)]``
+    - ``Na3PS3.95Cl0.05``  → ``[('na',3.0), ('p',1.0), ('s',3.95), ('cl',0.05)]``
+    - ``Na3PS4``           → ``[('na',3.0), ('p',1.0), ('s',4.0)]``
+
+    Pairs are compared in order (element name, then coefficient), so
+    ``Li0.12…`` < ``Li0.31…`` < ``Li0.9…`` and ``S3.95`` < ``S4.0``
+    regardless of which position in the formula the change occurs at.
+    """
+    formula = (meta.get('formula', '') or filename_fallback(filepath)[0]).strip()
+    pairs = re.findall(r"([A-Z][a-z]?)([0-9.]+)?", formula)
+    if not pairs:
+        return (1, [])
+    return (0, [(e.lower(), float(c) if c else 1.0) for e, c in pairs])
+
+
+def sort_order(all_meta: List[Dict], files: List[str], args) -> List[int]:
+    """Index order sorting traces by base composition, then trace label.
+
+    Traces of the same composition are adjacent and listed in label order,
+    so e.g. the run-ID headers sort deterministically within a composition.
+    Explicitly passed files (args.files) and a custom --labels list keep
+    their given order.
+    """
+    if args.files or args.labels:
+        return list(range(len(files)))
+    # Compute each trace's disambiguated label once (the same value shown in
+    # the figure) and pair it with its base composition.
+    labels, _, _ = build_legend_labels(all_meta, files)
+    return sorted(
+        range(len(files)),
+        key=lambda i: (composition_sort_key(all_meta[i], files[i]),
+                       labels[i].lower(),
+                       filename_fallback(files[i])[0]))
 
 
 def build_all_spectra(all_freqs, all_acts, args):
@@ -612,22 +879,35 @@ def build_all_spectra(all_freqs, all_acts, args):
             freq_min, freq_max, all_weights)
 
 
-def norm_spectra(spectra: List[np.ndarray], args) -> Tuple[List[np.ndarray], str, str]:
+def norm_spectra(spectra: List[np.ndarray], in_window, args) -> Tuple[List[np.ndarray], str, str]:
     """Normalize the spectra and return (spectra, y_label, norm_mode).
 
-    Normalisation is always based on the FULL spectrum, even when the plot is
-    zoomed to a custom --freq-min/--freq-max window, so zooming never
-    rescales the traces.
+    By default normalisation is based on the FULL spectrum, even when the plot
+    is zoomed to a custom --freq-min/--freq-max window, so zooming never
+    rescales the traces. ``--re-norm`` instead normalizes to the maximum
+    inside the displayed window (``in_window``), so the strongest peak in the
+    zoomed region is the one that defines the scale.
     """
+    # When re-normalizing, the max is taken over the displayed window only;
+    # otherwise (the default) it is taken over the full spectrum.
+    def _max(s):
+        seg = s[in_window] if args.re_norm else s
+        return float(seg.max()) if seg.size else 0.0
+
+    re_norm = args.re_norm and in_window is not None
+
     if args.norm_each:
-        spectra = [s / s.max() if s.max() > 0 else s for s in spectra]
-        y_label = 'Intensity (simulated, normalized per spectrum)' if not args.raw_act else 'Activity (normalized per spectrum)'
-        norm_mode = 'enorm'
+        m = [_max(s) for s in spectra]
+        spectra = [s / mi if mi > 0 else s for s, mi in zip(spectra, m)]
+        scope = 'per spectrum in window' if re_norm else 'per spectrum'
+        y_label = 'Intensity (simulated, normalized ' + scope + ')' if not args.raw_act else 'Activity (normalized ' + scope + ')'
+        norm_mode = 'enorm_w' if re_norm else 'enorm'
     elif args.norm:
-        gmax = max(s.max() for s in spectra)
+        gmax = max(_max(s) for s in spectra)
         spectra = [s / gmax if gmax > 0 else s for s in spectra]
-        y_label = 'Intensity (simulated, normalized to global max)' if not args.raw_act else 'Activity (normalized to global max)'
-        norm_mode = 'gnorm'
+        scope = 'global max in window' if re_norm else 'global max'
+        y_label = 'Intensity (simulated, normalized to ' + scope + ')' if not args.raw_act else 'Activity (normalized to ' + scope + ')'
+        norm_mode = 'gnorm_w' if re_norm else 'gnorm'
     else:
         y_label = 'Stokes Intensity (simulated, arb. units, absolute)' if not args.raw_act else 'Raman Activity S(ν) (absolute)'
         norm_mode = 'abs'
@@ -636,7 +916,7 @@ def norm_spectra(spectra: List[np.ndarray], args) -> Tuple[List[np.ndarray], str
 
 def build_trace_labels(all_meta, files, args) -> List[str]:
     """Build the per-trace labels shown in the legend / beside each trace."""
-    auto_labels, efield_in_legend = build_legend_labels(all_meta, files)
+    auto_labels, efield_in_legend, tags = build_legend_labels(all_meta, files)
     if args.labels:
         for i, lbl in enumerate(args.labels):
             if i < len(auto_labels):
@@ -650,22 +930,38 @@ def build_trace_labels(all_meta, files, args) -> List[str]:
         if user_lbl:
             trace_labels.append(user_lbl)
             continue
-        # lbl already carries the subscripted mathtext formula for undoped
-        # spectra (via chem_label) and "[Dopants]" for doped ones.
+        # lbl already carries the subscripted mathtext formula (or run-ID
+        # header) for undoped spectra; the E-field suffix was appended in
+        # build_legend_labels when the E-field differs across samples. For
+        # doped spectra lbl is the "[Dopants]" placeholder, replaced below.
         fl = lbl if lbl else (meta.get('formula', '') or meta.get('file_label', ''))
-        if efield_in_legend:
-            e = meta.get('e_field', '') or filename_fallback(files[idx])[1]
-            if e and f" | E={e} eV/Å" not in fl:
-                fl = f"{fl} | E={e} eV/Å"
         dop_legend = dopant_fraction_label(meta)
         if dop_legend:
-            fl = f"{dop_legend}"
+            # Doped composition: fold the dopants into the stoichiometric
+            # formula (e.g. LiLa_{1-x}Y_xTi_{1-y}Ga_yO3) rather than a bare
+            # host formula, and keep the numeric fractions on the next line
+            # so the x/y letters are defined (the symbolic form only assigns
+            # the letters, not their values).
+            host = meta.get('formula', '')
+            symbolic = formula_to_mathtext(host, meta.get('dopants', '')) if host else ''
+            tag = tags[idx] if idx < len(tags) else None
+            if symbolic:
+                fl = symbolic + (f" ({tag})" if tag else "") + "\n" + dop_legend
+            else:
+                fl = dop_legend
         trace_labels.append(fl)
 
-    if len(trace_labels) > 1 and len(set(trace_labels)) == 1:
-        print("  (warning: all spectra share the identical trace label "
-              f"'{trace_labels[0]}' -- the legend cannot distinguish them. "
-              "Pass distinct --labels to disambiguate.)")
+    # Warn whenever ANY pair of traces shares a label (partial collisions are
+    # just as unreadable as a total one); the auto-generated labels are unique
+    # by construction, so a collision here means a --labels override.
+    seen: Dict[str, int] = {}
+    for lbl in trace_labels:
+        seen[lbl] = seen.get(lbl, 0) + 1
+    for lbl, cnt in seen.items():
+        if cnt > 1:
+            print(f"  (warning: {cnt} spectra share the identical trace label "
+                  f"'{lbl}' -- the legend cannot distinguish them. "
+                  "Pass distinct --labels to disambiguate.)")
 
     return trace_labels
 
@@ -811,7 +1107,9 @@ def draw_waterfall(ax, *, spectra, vis, all_freqs, all_weights, all_irreps,
                 va="bottom",
                 ha="left",
                 zorder=5,
-                bbox=dict(facecolor=UWM_GREY, edgecolor=UWM_GOLD, alpha=0.4, pad=1.0),
+                # No background fill: a solid face (even a semi-transparent one)
+                # lowers the contrast of the lighter trace colours that run
+                # into it.
             )
 
         if args.sticks and freqs.size:
@@ -903,6 +1201,12 @@ def draw_waterfall(ax, *, spectra, vis, all_freqs, all_weights, all_irreps,
 def main():
     args = parse_args()
 
+    # Print the full reference (module docstring) and exit; kept separate from
+    # -h so the standard help stays concise.
+    if args.help_ref:
+        print((__doc__ or "").strip())
+        return
+
     waterfall_mode = args.offset > 0
     if waterfall_mode and not args.norm and not args.norm_each:
         args.norm_each = True
@@ -911,6 +1215,14 @@ def main():
     show_labels = args.n_labels > 0 and waterfall_mode
     if args.n_labels > 0 and not waterfall_mode:
         print("  (note: peak labels are shown only in --offset waterfall mode)")
+
+    # --re-norm only rescales against the displayed window; with the auto
+    # window that window is the full range, so the flag is a no-op.
+    custom_window = args.freq_max is not None or args.freq_min > 0
+    if args.re_norm and not custom_window:
+        print("  (note: --re-norm is a no-op without a custom "
+              "--freq-min/--freq-max window; the auto window already spans the "
+              "full spectrum)")
 
     files = resolve_input_files(args)
 
@@ -921,10 +1233,23 @@ def main():
 
     all_freqs, all_acts, all_irreps, all_meta = load_all(files)
 
+    # Sort traces by base composition (then label) for directory-globbed
+    # input; explicit file lists and custom --labels keep their given order.
+    order = sort_order(all_meta, files, args)
+    if order != list(range(len(files))):
+        files = [files[i] for i in order]
+        all_freqs = [all_freqs[i] for i in order]
+        all_acts = [all_acts[i] for i in order]
+        all_irreps = [all_irreps[i] for i in order]
+        all_meta = [all_meta[i] for i in order]
+        print("  (sorted by base composition, then trace label)")
+
     (spectra, x, in_window, full_min, full_max,
      freq_min, freq_max, all_weights) = build_all_spectra(all_freqs, all_acts, args)
 
-    spectra, y_label, norm_mode = norm_spectra(spectra, args)
+    # --re-norm needs the displayed-window mask to compute the in-window
+    # maximum, so normalisation runs before the masked views are carved out.
+    spectra, y_label, norm_mode = norm_spectra(spectra, in_window, args)
 
     # Masked (zoomed) views drive the window-dependent quantities below.
     vis = [s[in_window] for s in spectra]
