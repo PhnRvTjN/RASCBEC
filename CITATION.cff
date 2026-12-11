@@ -9,5 +9,6 @@ authors:
   - family-names: "Nunna"
     given-names: "Phani Ravi Teja"
 version: "0.7.0"
+date-released: "2026-12-11"
 repository-code: "https://github.com/PhnRvTjN/RASCBEC"
 doi: "10.5281/zenodo.24726888"
