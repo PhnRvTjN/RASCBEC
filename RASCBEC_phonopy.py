@@ -86,10 +86,11 @@ dZ*/dE from the eight finite-field OUTCAR runs, builds the field-derivative
 response tensor, and convolves it with the phonon eigenvectors to obtain the
 isotropic Raman (Placzek) activity per mode.
 
-VASP specifics (identical to RASCBEC_VASP.py for the physics):
-  * phonon frequencies arrive already in cm-1 (no THz conversion of the data;
-    --gamma is expressed in THz and converted internally via THZCM1),
-  * eigenvectors are already mass-normalised (no /sqrt(mass) step),
+Phonopy specifics (unlike RASCBEC_VASP.py):
+  * phonopy frequencies arrive in THz and are converted to cm-1 internally
+    via THZCM1 (as is --gamma, default 0.25 THz),
+  * phonopy eigenvectors are un-mass-normalised and are divided by sqrt(mass)
+    internally using atomic masses looked up via pymatgen,
   * Lorentzian broadening with FWHM --gamma (default 0.25 THz).
 
 Stokes conversion (--temp, --laser-wl) and plotting reuse the shared
