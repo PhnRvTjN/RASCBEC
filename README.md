@@ -481,11 +481,12 @@ compare_raman_matrix.py Ca00-Cl00/*.csv Ca06-Cl06/*.csv --reference pristine.csv
 
 Composition levels are read from the `File_Label` / CSV metadata (e.g. `Ca01-Cl06`); levels missing from the input set are drawn as "Not calculated" cells, and duplicate cells cause the script to stop with an error. Grouping can be forced to exact numerical metadata with `--group-by metadata` when filename tags do not uniquely identify intended sample levels.
 
-The figure is written next to the inputs (override with `--out`); `--vector` writes `.svg` instead. The filename encodes the formula, physical mode (`stokes` by default, `activity` for `--raw-act`), and normalisation mode (`enorm` per-spectrum, `gnorm` global, `abs` absolute):
+The figure is written next to the inputs (override with `--out`); `--vector` writes `.svg` instead. The filename encodes the formula, physical mode (`stokes` by default, `activity` for `--raw-act`), and normalisation mode (`enorm` per-spectrum, `gnorm` global, `enorm_w` / `gnorm_w` in-window with `--re-norm`, `abs` absolute):
 
 ```bash
 compare_Na3PS4_stokes_enorm.png   # per-spectrum normalised waterfall
 compare_Na3PS4_stokes_gnorm.png   # global normalised waterfall
+compare_Na3PS4_stokes_gnorm_w.png   # global in-window normalised (--re-norm)
 compare_Na3PS4_stokes_abs.png     # absolute overlaid
 compare_Na3PS4_activity_enorm.png # raw Raman activity S(nu), per-spectrum
 ```
