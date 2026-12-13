@@ -221,6 +221,27 @@ Install all at once:
 pip install numpy scipy matplotlib pymatgen pyyaml
 ```
 
+### Optional terminal extras
+
+The closing status panel prints a themed fortune, and — when available — a
+random shiny Pokémon says it out loud. **Neither is required**; the scripts run
+fine without either. If you want the Pokémon sprite, install:
+
+```bash
+# https://github.com/marcelohdev/pokemon-colorscripts  (provides `pokemon-colorscripts`)
+```
+
+The fortune source is controlled by `RASCBEC_FORTUNE_SOURCE` (default `builtin`
+— a curated, on-theme pool baked into the suite):
+
+- `builtin` (default) — use the built-in themed fortunes (no external tool needed)
+- `<path>` — read fortunes from your own file (one per line)
+- `system` — use the `fortune` CLI if installed (falls back to `builtin` if missing)
+
+And `RASCBEC_NO_FORTUNE=1` disables the fortune entirely while
+`RASCBEC_NO_POKEMON=1` keeps the fortune but drops the Pokémon. Both extras only
+render on a colour TTY; in pipes/logs the scripts print plain, clean output.
+
 ---
 
 ## Repository Structure

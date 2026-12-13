@@ -158,10 +158,13 @@ numpy
 """
 
 import argparse
+import time
 import shutil
 from pathlib import Path
 
 import numpy as np
+
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
 
 
 # ---------------------------------------------------------------------------
@@ -420,25 +423,25 @@ def copy_support_files(subdir, incar, kpoints, potcar, sbatch_files):
     """
     for src, label in [(incar, "INCAR"), (kpoints, "KPOINTS"), (potcar, "POTCAR")]:
         if src is None:
-            print(f" Skipped : {label} (not provided)")
+            UI().note(f"{label} not provided — skipped")
             continue
 
         src = Path(src)
         if not src.exists():
-            print(f" Warning : {label} not found at '{src}' — skipped")
+            UI().warn(f"{label} not found at '{src}' — skipped")
             continue
 
         shutil.copy(src, subdir / src.name)
-        print(f" Copied : {src} -> {subdir / src.name}")
+        UI().ok(f"{src} -> {subdir / src.name}")
 
     for sbatch in sbatch_files:
         sbatch = Path(sbatch)
         if not sbatch.exists():
-            print(f" Warning : sbatch file '{sbatch}' not found — skipped")
+            UI().warn(f"sbatch file '{sbatch}' not found — skipped")
             continue
 
         shutil.copy(sbatch, subdir / sbatch.name)
-        print(f" Copied : {sbatch} -> {subdir / sbatch.name}")
+        UI().ok(f"{sbatch} -> {subdir / sbatch.name}")
 
 
 # ===========================================================================
@@ -515,22 +518,30 @@ def main():
     elif args.sbatch is None:
         sbatch_files = sorted(Path(".").glob("*.sbatch"))
         if sbatch_files:
-            print(f"Auto-discovered sbatch files: {[str(f) for f in sbatch_files]}")
+            UI().step(f"auto-discovered sbatch files: {', '.join(str(f) for f in sbatch_files)}")
         else:
-            print("No *.sbatch files found in working directory — skipping.")
+            UI().note("no *.sbatch files found in working directory — skipping")
     else:
         sbatch_files = [Path(f) for f in args.sbatch]
 
+    ui = UI()
+    t0 = time.monotonic()
+    ui.banner("ROTATE", "EFIELD direction scaffolder  (RASCBEC suite)", [
+        ("poscar", args.poscar),
+    ])
+
     data = read_poscar(args.poscar)
 
+    ui.out("")
+    ui.rule("subdirectory scaffolding")
     for label in ("1", "m1"):
         subdir = make_subdir(label)
         dest = subdir / "POSCAR"
         shutil.copy(args.poscar, dest)
-        print(f"\n[{label}]")
-        print(f" Copied : {args.poscar} -> {dest}")
+        ui.ok(f"[{label}]  {args.poscar} -> {dest}")
         copy_support_files(subdir, args.incar, args.kpoints, args.potcar, sbatch_files)
 
+    n_dirs = 0
     for axis, R in ROTATION.items():
         rotated_lattice, rotated_positions = rotate_structure(data, R)
 
@@ -538,18 +549,16 @@ def main():
             subdir = make_subdir(label)
             dest = subdir / "POSCAR"
             write_poscar(dest, data, rotated_lattice, rotated_positions)
-            print(f"\n[{label}]")
-            print(f" Written : {dest} (rotation {axis})")
+            ui.ok(f"[{label}]  written {dest} (rotation {axis})")
             copy_support_files(subdir, args.incar, args.kpoints, args.potcar, sbatch_files)
+            n_dirs += 1
 
-    print(
-        "\nDone. Files copied into all 8 subdirectories.\n"
-        "Remember to:\n"
-        " 1. Edit INCAR in each subdirectory to set the correct EFIELD_PEAD\n"
-        "    direction and magnitude for that perturbation.\n"
-        " 2. Rename *.sbatch file(s) in each subdirectory as needed before\n"
-        "    submitting to the scheduler."
-    )
+    finish("ROTATE", f"files written into {n_dirs + 2} subdirectories",
+           stream=ui.stream,
+           rows=[("elapsed", fmt_secs(time.monotonic() - t0))],
+           reward=("remember: 1. edit INCAR in each subdirectory to set the "
+                   "correct EFIELD_PEAD direction and magnitude;  "
+                   "2. rename *.sbatch file(s) as needed before submitting"))
 
 
 if __name__ == "__main__":

@@ -219,6 +219,7 @@ T = 300 K (632.8 nm excitation)."
 
 import argparse
 import os
+import time
 import numpy as np
 import re
 import yaml
@@ -242,6 +243,7 @@ from plot_raman import (
 # nac_directions.json and the weights validated here are bit-for-bit identical
 # (both come from scipy.integrate.lebedev_rule).
 import gen_nac as nq
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
 
 # ---------------------------------------------------------------------------
 # Physical constants
@@ -417,10 +419,6 @@ def structure_info(poscar='POSCAR'):
     ntype         = len(species_n)
     nat           = int(sum(species_n))
     modes         = nat * 3
-    print(f"Species : {species_names}")
-    print(f"Counts  : {species_n.tolist()}")
-    print(f"Masses  : {[round(m, 4) for m in atomic_mass]} amu (via pymatgen)")
-    print(f"Atoms   : {nat} | Max modes: {modes}")
     return vol, species_n, atomic_mass, ntype, nat, modes, species_names
 
 # ===========================================================================
@@ -558,7 +556,7 @@ def load_bec_charges(outcar_map, nat, jobs=None):
     """
     def _read(key_path):
         key, path = key_path
-        print(f"  Reading BEC: {path}")
+        UI().step(f'reading BEC: {path}')
         return key, get_charges_from_OUTCAR(path, nat)
 
     items = list(outcar_map.items())
@@ -706,7 +704,7 @@ def load_phonon_data(yaml_file='qpoints.yaml', irreps_file='irreps.yaml',
             for idx in nm.get('band_indices', []):
                 band_to_irrep[idx] = label
     else:
-        print(f"  Warning: {irreps_file} not found; irrep labels will be empty.")
+        UI().warn(f'{irreps_file} not found; irrep labels will be empty.')
 
     bands = ydata['phonon'][0]['band']
     freqs_list, vecs_list, irrep_labels = [], [], []
@@ -739,8 +737,8 @@ def load_phonon_data(yaml_file='qpoints.yaml', irreps_file='irreps.yaml',
     n_modes = len(freqs)
 
     if modes_max is not None:
-        print(f"Retained modes : {n_modes} / {modes_max} "
-              f"(removed {modes_max - n_modes} imaginary / acoustic)")
+        UI().ok(f'retained modes: {n_modes} / {modes_max}  '
+                f'(removed {modes_max - n_modes} imaginary / acoustic)')
 
     eigvals = freqs * THZCM1
     hws     = freqs * THZMEV
@@ -870,7 +868,7 @@ def write_csv(out_csv, eigvals, activity, irrep_labels,
         for i, (freq, act, irrep) in enumerate(
                 zip(eigvals, activity, irrep_labels), 1):
             fh.write(f"{i:04d},{freq:.6f},{act:.6f},{irrep}\n")
-    print(f"Written : {out_csv} ({len(eigvals)} modes)")
+    return out_csv
 
 # ===========================================================================
 # VIII. Chemistry metadata and naming
@@ -1229,17 +1227,18 @@ def raman_filename(chem, E):
 def main_single(args):
 
     # --- 1. Structure ---
-    print("\n" + "=" * 70)
+    ui = UI()
+    t0 = time.monotonic()
     vol, species_n, atomic_mass, ntype, nat, modes, species_names = \
         structure_info('POSCAR')
 
     # --- 2. Resolve electric field magnitude ---
     if args.E is not None:
         E = args.E
-        print(f"\nE-field : {E} eV/Å (user-supplied)")
+        efield_src = 'user-supplied'
     else:
         E = read_efield_pead(OUTCAR_MAP['1'])
-        print(f"\nE-field : {E} eV/Å (auto-read from {OUTCAR_MAP['1']})")
+        efield_src = f'auto-read from {OUTCAR_MAP["1"]}'
 
     # --- 3. Derive naming and metadata from POSCAR composition ---
     chem = build_chemistry_metadata(
@@ -1250,21 +1249,28 @@ def main_single(args):
     base_name = raman_filename(chem, E)
     out_csv = args.out_csv or f"{base_name}.csv"
     out_png = args.out_png or f"{base_name}.png"
-    print(f"Formula : {formula}")
+
+    banner_rows = [
+        ('sample', formula),
+        ('e-field', f'{E} eV/Å  ({efield_src})'),
+        ('atoms', f'{nat}  ·  3N = {modes} modes'),
+        ('output', out_csv),
+    ]
     if dopants:
-        print(f"Dopants : {dopants}")
-    print(f"Output  : {out_csv}")
-    print("=" * 70)
+        banner_rows.insert(2, ('dopants', dopants))
+    ui.banner('RASCBEC', 'Raman activity from phonopy Gamma point + BEC  (RASCBEC suite)', banner_rows)
 
     # --- 4. Born Effective Charges ---
-    print("\nLoading BEC tensors ...")
+    ui.out('')
+    ui.rule('loading inputs')
+    ui.step('loading BEC tensors ...')
     charges = load_bec_charges(OUTCAR_MAP, nat, jobs=args.jobs)
 
     # --- 5. BEC derivatives ---
     dq = build_charge_derivatives(charges, nat, E)
 
     # --- 6. Phonon data from YAML ---
-    print(f"\nLoading phonon data from {args.phonon_yaml} + {args.irreps} ...")
+    ui.step(f'loading phonon data from {args.phonon_yaml} + {args.irreps} ...')
     eigvals, hws, eigvecs, n_modes, irrep_labels = load_phonon_data(
         args.phonon_yaml, args.irreps, modes_max=modes)
 
@@ -1274,7 +1280,7 @@ def main_single(args):
             "Check that the YAML and POSCAR describe the same structure.")
 
     # --- 7. Raman activities ---
-    print("\nComputing Raman activities ...")
+    ui.step('computing Raman activities ...')
     activity = compute_raman_activities(
         dq, eigvecs, nat, n_modes, atomic_mass, species_n)
 
@@ -1282,6 +1288,7 @@ def main_single(args):
     write_csv(out_csv, eigvals, activity, irrep_labels,
               formula=formula, dopants=dopants,
               file_label=chem["file_label"], E=E)
+    ui.ok(f'written: {out_csv} ({len(eigvals)} modes)')
 
     # --- 9. Plot ---
     if not args.no_plot:
@@ -1298,9 +1305,13 @@ def main_single(args):
             temp     = args.temp,
             laser_wl = args.laser_wl,
         )
-        print(f"Written : {out_png}")
-
-    print("\nDone.")
+    finish('RASCBEC_PHONOPY',
+           f'{n_modes} modes, Raman activities + spectrum for {formula}',
+           stream=ui.stream,
+           rows=[('formula', formula), ('e-field', f'{E} eV/Å'),
+                 ('modes', n_modes), ('csv', out_csv),
+                 ('png', out_png if not args.no_plot else 'skipped'),
+                 ('elapsed', fmt_secs(time.monotonic() - t0))])
 
 
 # ---------------------------------------------------------------------------
@@ -1433,9 +1444,9 @@ def _nac_discover(args):
                 f'--lebedev-order {order} is not a subset of the order-{data_order} '
                 f'data ({len(rows)} dirs). Lower orders selectable from order '
                 f'{data_order} data: {", ".join(map(str, valid)) if valid else "none"}.')
-        print(f'Lebedev order: data is order {data_order} ({len(rows)} dirs); '
-              f'using the order-{order} subset '
-              f'({order_to_point_count[order]} of {len(rows)} dirs).')
+        UI().note(f'Lebedev order: data is order {data_order} ({len(rows)} dirs); '
+                  f'using the order-{order} subset '
+                  f'({order_to_point_count[order]} of {len(rows)} dirs).')
     # Validate every on-disk direction against the disk-order rule. Weights are
     # re-assigned from the *target* order below when a subset is selected.
     expected_x, expected_w = _lebedev_points(data_order)   # (3, m) points, (m,) weights
@@ -1614,8 +1625,7 @@ def _nac_write_outputs(path, chem, E, records, directions, skipped, args, order)
         with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=destination.parent,delete=False) as f:
             temporary=Path(f.name);f.write(content)
         os.replace(temporary,destination)
-    print(f'Written : {path} ({len(records)} weighted directional sticks)')
-    print(f'Written : {audit}')
+    return path, audit
 
 
 def main():
@@ -1642,9 +1652,17 @@ def main():
     out_csv=Path(args.out_csv or f'{base}.csv')
     out_png=Path(args.out_png or out_csv.with_suffix('.png'))
     # Outputs are always overwritten; existing files are replaced in place.
-    print(f'Input   : automatic NAC multi-direction mode ({len(directions)} directions, Lebedev order {order})')
-    print(f'Output  : {out_csv}')
-    print('Loading the eight BEC files once ...')
+    ui = UI()
+    t0 = time.monotonic()
+    ui.banner('RASCBEC', 'NAC multi-direction Raman  (RASCBEC suite)', [
+        ('sample', chem['formula']),
+        ('e-field', f'{E} eV/Å'),
+        ('input', f'automatic NAC multi-direction ({len(directions)} dirs, Lebedev order {order})'),
+        ('output', out_csv),
+    ])
+    ui.out('')
+    ui.rule('loading inputs')
+    ui.step('loading the eight BEC files once ...')
     charges=load_bec_charges(OUTCAR_MAP,nat,jobs=args.jobs)
     # Materialize the per-atom derivative tensor once; every direction reuses
     # the same array (compute_raman_activities no longer copies it).
@@ -1677,7 +1695,7 @@ def main():
         parts.append(f'kept={len(rec)}  exc={len(rejected)}')
         return '  '.join(parts)
 
-    progress=nq.Progress(len(payloads))
+    progress=nq.Progress(len(payloads), ui=ui)
     errors={}
     if workers>1 and len(directions)>1:
         import multiprocessing as mp
@@ -1691,7 +1709,7 @@ def main():
             mp_context = mp.get_context('fork')
         except ValueError:
             mp_context = None
-        print(f'Processing {len(directions)} NAC directions on {workers} worker processes ...', flush=True)
+        ui.step(f'processing {len(directions)} NAC directions on {workers} worker processes ...')
         # Each worker returns (records, rejected); slots start as None until
         # their future completes, so the element type must allow None.
         results: list[tuple[list[dict], list] | None] = [None]*len(payloads)
@@ -1711,7 +1729,7 @@ def main():
                     progress.tick(_line(row, res[0], res[1]))
         progress.finish()
     else:
-        print(f'Processing {len(directions)} NAC direction(s) sequentially ...', flush=True)
+        ui.step(f'processing {len(directions)} NAC direction(s) sequentially ...')
         results=[]
         for p in payloads:
             res=_nac_direction_worker(p)
@@ -1723,8 +1741,11 @@ def main():
     # direction), so surface all failures, then exit non-zero.
     if errors:
         for i, exc in sorted(errors.items()):
-            print(f'FAILED {directions[i]["directory"]}: {exc!r}', flush=True)
-        raise SystemExit(f'{len(errors)} direction(s) failed; see messages above.')
+            ui.fail(f'{directions[i]["directory"]}: {exc!r}')
+        finish('RASCBEC_NAC', f'{len(errors)} of {len(directions)} direction(s) failed',
+               stream=ui.stream, rows=[('csv', out_csv), ('elapsed', fmt_secs(time.monotonic() - t0))],
+               warnings=[f'{len(errors)} direction(s) failed; see messages above.'])
+        raise SystemExit(1)
 
     # All directions succeeded (a failure raises SystemExit above), so no slot
     # is None; materialize a non-Optional list to satisfy the type checker.
@@ -1735,13 +1756,22 @@ def main():
         skipped[row['directory']]=rejected
     records.sort(key=lambda r:r['frequency_cm1'])
     _nac_write_outputs(out_csv,chem,E,records,directions,skipped,args,order)
+    ui.ok(f'written: {out_csv} ({len(records)} weighted directional sticks)')
     if not args.no_plot:
         out_png.parent.mkdir(parents=True,exist_ok=True)
         title=build_raman_title(chem,E,args.gamma*THZCM1,args.temp)
         plot_raman_spectrum(dat_file=out_csv,out_png=out_png,gamma=args.gamma*THZCM1,
             freq_min=args.freq_min,freq_max=args.freq_max,sticks=not args.no_sticks,
             n_labels=args.n_labels,title=title,temp=args.temp,laser_wl=args.laser_wl)
-    print('Done. Weights are already included; downstream Stokes conversion/broadening remain unchanged.')
+    finish('RASCBEC_NAC',
+           f'NAC multi-direction Raman for {chem["formula"]} '
+           f'({len(directions)} dirs, Lebedev order {order})',
+           stream=ui.stream,
+           rows=[('formula', chem['formula']), ('e-field', f'{E} eV/Å'),
+                 ('directions', len(directions)), ('csv', out_csv),
+                 ('png', out_png if not args.no_plot else 'skipped'),
+                 ('elapsed', fmt_secs(time.monotonic() - t0))],
+           reward='weights are already included; downstream Stokes conversion / broadening remain unchanged')
 
 if __name__ == '__main__':
     main()

@@ -233,6 +233,8 @@ from matplotlib.lines import Line2D
 from matplotlib.collections import LineCollection
 from scipy.signal import find_peaks
 
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
+
 # ---------------------------------------------------------------------------
 # Physical Constants and Plot Defaults
 # ---------------------------------------------------------------------------
@@ -1139,7 +1141,7 @@ def plot_raman_spectrum(
         save_kwargs["dpi"] = int(save_dpi)
     fig.savefig(out_path, **save_kwargs)
     plt.close(fig)
-    print(f"Saved: {out_path}")
+    UI().ok(f'saved: {out_path}')
 
 
 # ---------------------------------------------------------------------------

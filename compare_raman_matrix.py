@@ -284,6 +284,7 @@ import glob as _glob
 import json
 import multiprocessing as mp
 import os
+import time
 import re
 import warnings
 from concurrent.futures import ProcessPoolExecutor
@@ -316,6 +317,7 @@ from compare_raman import build_output_name
 # Shared --jobs worker-count resolution (same helper the NAC/phonopy pipeline
 # and compare_raman.py use) so the broadening-parallelism knob behaves alike.
 import gen_nac as nq
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
 
 # ---------------------------------------------------------------------------
 # Defaults
@@ -987,8 +989,8 @@ def evaluate_many(payloads, jobs=None, verbose=True):
     except ValueError:  # platforms without fork
         ctx = None
     if verbose:
-        print(f'  broadening {len(payloads)} spectra on {workers} worker process(es) '
-              f'(--jobs {jobs if jobs is not None else "auto"})', flush=True)
+        UI().step(f'broadening {len(payloads)} spectra on {workers} worker process(es) '
+                 f'(--jobs {jobs if jobs is not None else "auto"})')
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
         return list(pool.map(_evaluate_one, payloads, chunksize=1))
 
@@ -1543,14 +1545,27 @@ def main(argv=None):
         raise SystemExit(f'Error: {exc}') from exc
     mode, axes, headings, cells, reference = layout
 
-    print(f'Comparing {len(samples)} spectra '
-          f'[{("Raw Activity S(nu)" if a.raw_act else f"Stokes Intensity (T={a.temp:g} K, {a.laser_wl:g} nm)")}]:')
+    t0 = time.monotonic()
+    ui = UI()
+    mode_str = ("Raw Activity S(nu)" if a.raw_act
+                else f"Stokes Intensity (T={a.temp:g} K, {a.laser_wl:g} nm)")
+    ui.banner("COMPARERAMAN_MATRIX", "matrix comparison  (RASCBEC suite)", [
+        ("spectra", len(samples)),
+        ("mode", mode_str),
+        ("matrix", f'{len(axes[1])} rows x {len(axes[0])} columns; grouping: {layout[0]}'),
+        ("normalisation", f'{a.norm}; Lorentzian FWHM {result["width"]:.4f} cm^-1'),
+    ])
+    ui.out("")
     for s in samples:
-        print(f'  {s.path.name}')
-    print(f'Matrix: {len(axes[1])} rows x {len(axes[0])} columns; grouping: {layout[0]}')
-    print(f'Normalisation: {a.norm}; Lorentzian FWHM: {result["width"]:.4f} cm^-1')
+        ui.step(s.path.name)
     for path in outputs:
-        print(f'Saved {path}')
+        ui.ok(f'saved: {path}')
+    finish("COMPARERAMAN_MATRIX",
+           f'{len(samples)} spectra compared into a {len(axes[1])}x{len(axes[0])} matrix',
+           stream=ui.stream,
+           rows=[("spectra", len(samples)),
+                 ("outputs", len(outputs)),
+                 ("elapsed", fmt_secs(time.monotonic() - t0))])
 
 
 if __name__ == '__main__':

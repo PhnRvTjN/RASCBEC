@@ -194,6 +194,401 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+# ===========================================================================
+# Terminal UI -- SHARED by every RASCBEC script (gen_nac, RASCBEC_VASP,
+# RASCBEC_phonopy, compare_raman, compare_raman_matrix, plot_raman, rotate,
+# mesh_to_eigfreq, qpoints_to_eigfreq)
+# ===========================================================================
+# Small terminal toolkit in the spirit of the percore.py UI of the per*.py
+# suite: rounded panels, status lines, ruled tables and a live progress bar.
+# All scripts route their terminal output through these helpers so the
+# look of the whole suite is consistent. Everything degrades to plain text
+# when stdout is not a TTY (pipes/logs), when NO_COLOR is set, or when
+# RASCBEC_ASCII=1 forces plain-ASCII glyphs (RASCBEC_UNICODE=1 forces glyphs
+# even when redirected).
+# ===========================================================================
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_GLYPH_U = {"tl": "\u256d", "tr": "\u256e", "bl": "\u2570", "br": "\u256f", "h": "\u2500", "v": "\u2502", "lt": "\u251c", "rt": "\u2524",
+            "tt": "\u252c", "bt": "\u2534", "x": "\u253c", "ok": "\u2714", "warn": "\u25b2", "fail": "\u2716", "dot": "\u25cf",
+            "arr": "\u203a", "star": "\u2605", "sep": "\u00b7", "ell": "\u2026", "track": "\u2591", "full": "\u2588",
+            "part": " \u258f\u258e\u258d\u258c\u258b\u258a\u2589", "spin": "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f",
+            "lq": "\u275d", "rq": "\u275e"}
+_GLYPH_A = {"tl": "+", "tr": "+", "bl": "+", "br": "+", "h": "-", "v": "|", "lt": "+", "rt": "+", "tt": "+", "bt": "+", "x": "+",
+            "ok": "[ok]", "warn": "[!]", "fail": "[x]", "dot": "*", "arr": ">", "star": "*", "sep": "|", "ell": "~", "track": "-",
+            "full": "#", "part": " ", "spin": "|/-\\", "lq": '"', "rq": '"'}
+
+
+class UI:
+    """Rounded panels, status lines, tables and primitives for the progress bar.
+
+    Colour needs a TTY and no NO_COLOR; box-drawing glyphs need a TTY with a
+    UTF-8 stream (RASCBEC_ASCII=1 forces plain ASCII, RASCBEC_UNICODE=1 forces
+    glyphs when redirected). Everything degrades to plain text in logs/pipes.
+    """
+    GOLD, CYAN, GREEN, RED, GREY, WHITE, VIOLET = 214, 45, 42, 203, 244, 255, 141
+
+    def __init__(self, stream=None, width=None):
+        import textwrap  # local import keeps module load light
+        self._wrap = textwrap.wrap
+        self.stream = stream or sys.stdout
+        self.tty = bool(getattr(self.stream, "isatty", lambda: False)())
+        enc = (getattr(self.stream, "encoding", None) or "").lower()
+        want = self.tty or bool(os.environ.get("RASCBEC_UNICODE"))
+        self.uni = want and "utf" in enc and not os.environ.get("RASCBEC_ASCII")
+        self.color = self.tty and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+        self.width = max(72, min(int(width or self._term_width()), 112))
+        self.g = _GLYPH_U if self.uni else _GLYPH_A
+
+    @staticmethod
+    def _term_width():
+        try:
+            import shutil
+            return shutil.get_terminal_size((100, 24)).columns
+        except Exception:
+            return 100
+
+    # -- primitives ---------------------------------------------------------------------------
+    def paint(self, text, color=None, bold=False, dim=False, italic=False):
+        if not self.color:
+            return str(text)
+        codes = [c for c, on in (("1", bold), ("2", dim), ("3", italic)) if on] + ([f"38;5;{color}"] if color is not None else [])
+        return f"\033[{';'.join(codes)}m{text}\033[0m" if codes else str(text)
+
+    @staticmethod
+    def vlen(s):
+        return len(_ANSI_RE.sub("", s))
+
+    def out(self, text=""):
+        print(text, file=self.stream, flush=True)
+
+    def fit(self, text, width):
+        return text if len(text) <= width else text[:max(0, width - 1)] + self.g["ell"]
+
+    # -- status lines -------------------------------------------------------------------------
+    def step(self, msg, color=None):
+        self.out(f"  {self.paint(self.g['dot'], color or self.CYAN)} {msg}")
+
+    def ok(self, msg):
+        self.out(f"  {self.paint(self.g['ok'], self.GREEN, bold=True)} {msg}")
+
+    def warn(self, msg):
+        self.out(f"  {self.paint(self.g['warn'], self.GOLD, bold=True)} {self.paint(msg, self.GOLD)}")
+
+    def fail(self, msg):
+        self.out(f"  {self.paint(self.g['fail'], self.RED, bold=True)} {self.paint(msg, self.RED)}")
+
+    def note(self, text):
+        for ln in self._wrap(text, self.width - 4) or [""]:
+            self.out("  " + self.paint(ln, self.GREY, dim=True))
+
+    def kv(self, key, value):
+        """One labelled line in the banner's key/value style."""
+        self.out("  " + self.paint(f"{key}: ", self.GREY) + str(value))
+
+    def rule(self, title="", color=None):
+        h, col = self.g["h"], color or self.CYAN
+        if not title:
+            self.out(self.paint(h * self.width, col, dim=True))
+            return
+        tail = h * max(0, self.width - len(title) - 4)
+        self.out(self.paint(h * 2 + " ", col, dim=True) + self.paint(title, col, bold=True) + self.paint(" " + tail, col, dim=True))
+
+    # -- boxes --------------------------------------------------------------------------------
+    def box(self, rows, kind="info"):
+        """Rounded panel. Row items: str, ('title', text, subtitle), ('kv', key, value),
+        ('ok'|'warn'|'star'|'quote'|'dim', text), 'div'."""
+        g = self.g
+        bc = {"info": self.CYAN, "ok": self.GREEN, "warn": self.GOLD, "bad": self.RED}[kind]
+        inner = self.width - 4
+        kw = max([len(r[1]) for r in rows if isinstance(r, tuple) and r[0] == "kv"] or [0])
+        edge = lambda s: self.paint(s, bc)
+        lines = []
+
+        def put(styled):
+            lines.append(edge(g["v"]) + " " + styled + " " * max(0, inner - self.vlen(styled)) + " " + edge(g["v"]))
+
+        for r in rows:
+            if r == "div":
+                lines.append(edge(g["lt"] + g["h"] * (self.width - 2) + g["rt"]))
+                continue
+            if isinstance(r, str):
+                for ln in self._wrap(r, inner) or [""]:
+                    put(ln)
+            elif r[0] == "title":
+                sub = f"  {g['sep']}  {r[2]}" if len(r) > 2 and r[2] else ""
+                put(self.paint(r[1], self.GOLD, bold=True) + self.paint(self.fit(sub, inner - len(r[1])), self.GREY))
+            elif r[0] == "kv":
+                val = self.fit(str(r[2]), inner - kw - 2)
+                put(self.paint(str(r[1]).ljust(kw), self.GREY) + "  " + val)
+            else:
+                sym, color, ital = {"ok": (g["ok"], self.GREEN, False), "warn": (g["warn"], self.GOLD, False),
+                                    "star": (g["star"], self.GOLD, False), "quote": (g["lq"], self.VIOLET, True),
+                                    "dim": (" ", self.GREY, False)}[r[0]]
+                lead = len(sym) + 1
+                for k, ln in enumerate(self._wrap(str(r[1]), inner - lead) or [""]):
+                    put((self.paint(sym, color, bold=True) if k == 0 else " " * len(sym)) + " " +
+                        self.paint(ln, color if r[0] in ("warn", "star", "quote") else None, italic=ital, dim=(r[0] == "dim")))
+        self.out(edge(g["tl"] + g["h"] * (self.width - 2) + g["tr"]))
+        for ln in lines:
+            self.out(ln)
+        self.out(edge(g["bl"] + g["h"] * (self.width - 2) + g["br"]))
+
+    def banner(self, tool, subtitle, rows=()):
+        self.box([("title", tool, subtitle), "div"] + [("kv", k, v) for k, v in rows])
+
+    # -- tables -------------------------------------------------------------------------------
+    def table(self, headers, rows, aligns=None):
+        """Rounded table. A cell may be (text, style) with style in ok / warn / bad / dim."""
+        g = self.g
+        cell = lambda c: (str(c[0]), c[1]) if isinstance(c, tuple) else (str(c), None)
+        data = [[cell(c) for c in r] for r in rows]
+        n = len(headers)
+        aligns = list(aligns or ["l"] * n)
+        w = [max([len(h)] + [len(r[i][0]) for r in data]) for i, h in enumerate(headers)]
+        budget = self.width - (3 * n + 1)
+        while sum(w) > budget and max(w) > 8:
+            w[w.index(max(w))] -= 1
+        bc = self.CYAN
+        edge = lambda s: self.paint(s, bc, dim=True)
+        sep = lambda l, m, r: edge(l + m.join(g["h"] * (x + 2) for x in w) + r)
+        sty = {"ok": (self.GREEN, False), "warn": (self.GOLD, False), "bad": (self.RED, False), "dim": (self.GREY, True), None: (None, False)}
+
+        def fmt(text, i):
+            t = self.fit(text, w[i])
+            return t.rjust(w[i]) if aligns[i] == "r" else t.ljust(w[i])
+        self.out(sep(g["tl"], g["tt"], g["tr"]))
+        self.out(edge(g["v"]) + edge(g["v"]).join(" " + self.paint(fmt(h, i), self.GOLD, bold=True) + " " for i, h in enumerate(headers)) + edge(g["v"]))
+        self.out(sep(g["lt"], g["x"], g["rt"]))
+        for r in data:
+            self.out(edge(g["v"]) + edge(g["v"]).join(" " + self.paint(fmt(t, i), sty[s][0], dim=sty[s][1]) + " " for i, (t, s) in enumerate(r)) + edge(g["v"]))
+        self.out(sep(g["bl"], g["bt"], g["br"]))
+
+
+def fmt_secs(t):
+    """Human duration: 12.3s or 2m05s."""
+    t = max(0.0, float(t))
+    return f"{t:.1f}s" if t < 60 else f"{int(t // 60)}m{int(t % 60):02d}s"
+
+
+class Bar:
+    """Live progress bar with smooth eighth-block fill, spinner, percentage,
+    rate and ETA. On a TTY it redraws in place and :meth:`log` prints lines
+    above it; elsewhere (pipes/logs) it prints one summary line at the end."""
+
+    def __init__(self, total, label="", ui=None, quiet=False):
+        self.ui = ui or UI()
+        self.total = max(1, int(total))
+        self.done = 0
+        self.label = label
+        self.quiet = quiet
+        self.t0 = time.monotonic()
+        self.live = (not quiet) and self.ui.tty
+        self.bw = max(16, min(36, self.ui.width - 62))
+        self.note = ""
+        if self.live:
+            self._draw()
+
+    def _line(self, final=False):
+        ui, g = self.ui, self.ui.g
+        frac = min(1.0, self.done / self.total)
+        cells = self.bw * frac
+        full = int(cells)
+        if ui.uni:
+            part = int((cells - full) * 8)
+            filled = g["full"] * full + (g["part"][part] if (part and full < self.bw) else "")
+        else:
+            filled = g["full"] * int(round(cells))
+        track = g["track"] * (self.bw - len(filled))
+        dt = time.monotonic() - self.t0
+        eta = (self.total - self.done) * dt / self.done if self.done else 0.0
+        spin = g["ok"] if final else g["spin"][int(time.monotonic() * 12) % len(g["spin"])]
+        col = ui.GREEN if final else ui.GOLD
+        tail = f"{fmt_secs(dt)}" if final else f"{fmt_secs(dt)}  eta {fmt_secs(eta)}"
+        return (f"  {ui.paint(spin, col, bold=True)} {ui.paint(self.label.ljust(9), ui.WHITE, bold=True)} "
+                f"{ui.paint(filled, col)}{ui.paint(track, ui.GREY, dim=True)} {ui.paint(f'{100 * frac:5.1f}%', col, bold=True)}  "
+                f"{self.done}/{self.total}  {ui.paint(tail, ui.GREY)}" + (f"  {ui.paint(self.note, ui.GREY, dim=True)}" if self.note else ""))
+
+    def _draw(self, final=False):
+        w = self.ui.stream
+        w.write("\r\033[2K" + self._line(final))
+        w.flush()
+
+    def update(self, n=1, note=""):
+        self.done += n
+        self.note = note
+        if self.live:
+            self._draw()
+
+    def tick(self, label=""):
+        """Advance the count by one item, logging *label* above the bar."""
+        if label:
+            self.log(label)
+        self.update(n=1)
+
+    def log(self, msg):
+        if self.quiet:
+            return
+        if self.live:
+            self.ui.stream.write("\r\033[2K")
+            self.ui.stream.flush()
+            self.ui.out(msg)
+            self._draw()
+        else:
+            self.ui.out(msg)
+
+    def finish(self, note=""):
+        if self.quiet:
+            return
+        self.done = self.total
+        self.note = note
+        if self.live:
+            self._draw(final=True)
+            self.ui.stream.write("\n")
+            self.ui.stream.flush()
+        elif self.label:
+            self.ui.out(f"  {self.label}: {self.total}/{self.total} done in {fmt_secs(time.monotonic() - self.t0)}")
+    close = finish
+
+
+# ---------------------------------------------------------------------------
+# Fortunes for the closing panel.
+#
+# Source is chosen by RASCBEC_FORTUNE_SOURCE (default "builtin"):
+#   builtin   -- a curated, on-theme pool below (the default voice of the tool)
+#   <path>    -- read fortunes from this file, one per line
+#   system    -- shell out to the `fortune` CLI (optional dependency; if it is
+#                missing this silently falls back to the builtin pool)
+# RASCBEC_NO_FORTUNE=1 disables the fortune entirely.
+#
+# None of these are hard dependencies -- the tool runs fine without any of them.
+# ---------------------------------------------------------------------------
+_BUILTIN_FORTUNES = [
+    "Every mode finds its frequency -- even the ones you did not expect.",
+    "The acoustic modes are only soft because they have nothing to prove.",
+    "Born effective charge: small, invisible, and holding the whole lattice together.",
+    "A negative frequency is not an error; it is the lattice telling you it wants to lower its energy.",
+    "Q-point zero, but the insight travels the full Brillouin zone.",
+    "Converge to SCF, then to clarity.",
+    "The Raman spectrum remembers what the phonon tried to hide.",
+    "Every supercell is a promise to keep its boundary conditions.",
+    "In the harmonic world, the future is just a Fourier transform away.",
+    "Force constants bind; the lattice obeys -- but only after SCF.",
+    "The dielectric is a tensor, but the physics is a single story.",
+    "Perturb the field, and the lattice answers in modes you can read.",
+]
+
+
+def _builtin_fortune() -> str:
+    """A random line from the curated on-theme pool."""
+    import random
+    return random.choice(_BUILTIN_FORTUNES)
+
+
+def _fortune_file(source: str) -> Optional[str]:
+    """Read a fortune from a user-supplied file (one per line), if present."""
+    try:
+        lines = [ln.strip() for ln in open(source, encoding="utf-8").read().splitlines()]
+    except OSError:
+        return None
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return None
+    import random
+    return random.choice(lines)
+
+
+def _system_fortune() -> Optional[str]:
+    """A fortune from the optional `fortune` CLI, or None if it is absent/fails."""
+    exe = shutil.which("fortune") or next((p for p in ("/usr/games/fortune",) if os.path.exists(p)), None)
+    if not exe:
+        return None
+    try:
+        res = subprocess.run([exe, "-s"], capture_output=True, text=True, timeout=3)
+    except Exception:
+        return None
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return None
+
+
+def _fortune_text() -> Optional[str]:
+    """The closing-panel fortune, chosen by RASCBEC_FORTUNE_SOURCE.
+
+    Returns None only when the feature is disabled (RASCBEC_NO_FORTUNE=1).
+    The per* suite mirrors this with PERCORE_FORTUNE_SOURCE / PERCORE_NO_FORTUNE."""
+    if os.environ.get("RASCBEC_NO_FORTUNE"):
+        return None
+    source = (os.environ.get("RASCBEC_FORTUNE_SOURCE") or "builtin").strip().lower()
+    if source == "system":
+        return _system_fortune() or _builtin_fortune()
+    if source != "builtin":
+        # Treat as a file path; fall back to the builtin pool if it is unreadable.
+        return _fortune_file(source) or _builtin_fortune()
+    return _builtin_fortune()
+
+
+def _pokemon_lines():
+    """A random shiny pokemon sprite ``(title, [sprite lines])`` from the
+    optional ``pokemon-colorscripts`` package, or None when it is absent,
+    not a TTY, or fails. Used so a pokemon can 'say' the fortune in the
+    closing panel. Set RASCBEC_NO_POKEMON=1 to disable it."""
+    if os.environ.get("RASCBEC_NO_POKEMON"):
+        return None
+    exe = shutil.which("pokemon-colorscripts")
+    if not exe:
+        return None
+    try:
+        res = subprocess.run([exe, "-r", "-s"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    out = res.stdout.splitlines()
+    if len(out) < 2:
+        return None
+    return (out[0].strip(), [ln.rstrip() for ln in out[1:] if ln.strip()])
+
+
+def finish(tool, headline, *, warnings=(), reward=None, stream=None, rows=(),
+           fortune: bool = True):
+    """Closing panel: status, headline, key outputs (``rows`` as (key, value)
+    pairs) and either the run warnings (amber panel) or a reward line (green),
+    plus a short fortune from the ``fortune`` package when available.
+
+    ``tool`` and ``headline`` stay positional so any existing two-argument
+    calls keep working; everything else is keyword-only. Set
+    RASCBEC_NO_FORTUNE=1 to suppress the fortune line."""
+    ui = UI(stream)
+    kind = "warn" if warnings else "ok"
+    items = [("title", f"{ui.g['warn'] if warnings else ui.g['ok']} {tool} complete", ""), "div", str(headline)]
+    items += [("kv", k, v) for k, v in rows]
+    if warnings:
+        items += ["div"] + [("warn", w) for w in warnings]
+    elif reward:
+        items += ["div", ("star", reward)]
+    text = _fortune_text() if fortune else None
+    text = " ".join(text.split()) if text else None
+    # Let a random shiny pokemon "say" the fortune when the tool is available
+    # on a colour TTY; otherwise fall back to the fortune as a quote line in
+    # the panel. The sprite is self-coloured ANSI block art, so it is printed
+    # verbatim above the panel (not inside the box) to keep the full-width
+    # glyphs from overflowing the panel width.
+    poke = _pokemon_lines() if (text and ui.tty and ui.color) else None
+    if poke:
+        import textwrap
+        for ln in poke[1]:
+            ui.out(ln)
+        ui.out(f"  {ui.paint(poke[0] + ' says:', ui.VIOLET, bold=True)}")
+        for ln in textwrap.wrap(text, ui.width - 4) or [""]:
+            ui.out("  " + ui.paint(ln, ui.VIOLET, italic=True))
+        ui.out("")
+        ui.box(items, kind=kind)
+        return
+    if text:
+        items += ["div", ("quote", text)]
+    ui.out("")
+    ui.box(items, kind=kind)
+
 #: Manifest schema version (bumped only if the manifest structure changes).
 MANIFEST_SCHEMA = 1
 
@@ -686,63 +1081,22 @@ def _direction_label(directory, row):
             f'q_dir={fmt3(row["q_direction"])}  w={row["weight"]:.6f}')
 
 
-class Progress:
-    """Live single-line progress bar (on a TTY) or plain per-item lines (piped).
+class Progress(Bar):
+    """Backwards-compatible name for :class:`Bar`.
 
-    Public so that ``RASCBEC_phonopy.py`` reuses the exact same bar (see its
-    NAC direction loop) and the two scripts' terminal output stays consistent.
-
-    Each :meth:`tick` advances the count, logs the current direction, and
-    redraws the bar on the last line so the bar always sits at the bottom and
-    the per-direction lines accumulate above it (like ``rsync``/``pv``). When
-    stdout is not a terminal the bar is suppressed and only the lines are
-    emitted, so redirected logs stay clean.
+    ``RASCBEC_phonopy.py`` and friends were written against this class
+    (``Progress(total)``, ``.tick(label)``, ``.finish()``); it now *is* the
+    shared Bar, so every script renders the exact same bar. ``tick(label)``
+    keeps logging the per-item line above the bar, as before. The old
+    ``width`` argument is accepted for compatibility and ignored (Bar sizes
+    itself from the terminal).
     """
 
-    def __init__(self, total, width=30):
-        self.total = total
-        self.width = width
-        self.done = 0
-        self.t0 = time.monotonic()
-        self.use_bar = sys.stdout.isatty()
-        self._last = 0  # char width of the bar line currently on screen
-
-    def _bar_line(self):
-        frac = self.done / self.total if self.total else 1.0
-        filled = int(round(self.width * frac))
-        bar = '█' * filled + '░' * (self.width - filled)
-        dt = time.monotonic() - self.t0
-        rate = self.done / dt if dt > 0 else 0.0
-        eta = (self.total - self.done) / rate if rate > 0 else 0.0
-        return (f'  {self.done}/{self.total} [{bar}] {100 * frac:5.1f}%  '
-                f'{dt:6.1f}s  eta {eta:5.1f}s')
-
-    def _clear(self):
-        if self._last:
-            sys.stdout.write('\r' + ' ' * (self._last + 2) + '\r')
-
-    def tick(self, label):
-        self.done += 1
-        if self.use_bar:
-            # Clear the previous bar line, log this direction, redraw the bar.
-            self._clear()
-            sys.stdout.write(label + '\n')
-            bar = self._bar_line()
-            self._last = len(bar)
-            sys.stdout.write('\r' + bar)
-            sys.stdout.flush()
-        else:
-            sys.stdout.write(label + '\n')
-            sys.stdout.flush()
-
-    def finish(self):
-        if self.use_bar:
-            self._clear()
-            self._last = 0
-            sys.stdout.flush()
+    def __init__(self, total, width=None, **kwargs):
+        super().__init__(total, **kwargs)
 
 
-def run_directions(payloads, jobs, threads=None, info=None):
+def run_directions(payloads, jobs, threads=None, info=None, ui=None):
     """Run the per-direction phonopy jobs, in parallel when beneficial.
 
     Prints the parallelism plan (worker count, per-process thread cap, total
@@ -757,19 +1111,21 @@ def run_directions(payloads, jobs, threads=None, info=None):
     jobs     : int or None  -- ``--jobs`` worker count (None = auto).
     threads  : int or None  -- ``--threads`` per-process BLAS cap (None = auto).
     info     : dict         -- directory -> manifest direction row, for logging.
+    ui       : UI or None   -- terminal UI (default: a new one on stdout).
     """
     if not payloads:
         return []
+    ui = ui or UI()
     info = info or {}
     cores = max(1, mp.cpu_count())
     workers = min(len(payloads), resolve_worker_count(jobs, cores))
     tcap = resolve_thread_count(threads, workers, cores)
     mode = f'{workers} worker(s)' if workers > 1 else 'sequential'
     tshow = 'uncapped' if tcap == 0 else f'{tcap} thread(s)/worker'
-    print(f'  parallelism: {mode}, {tshow}, {cores} core(s) '
-          f'(workers x threads = {workers} x {tcap or cores})', flush=True)
+    ui.kv('parallelism', f'{mode}, {tshow}, {cores} core(s) '
+          f'(workers x threads = {workers} x {tcap or cores})')
     payloads = [(w, e, n, tcap) for (w, e, n) in payloads]
-    progress = Progress(len(payloads))
+    progress = Progress(len(payloads), ui=ui)
 
     def _label(res):
         return _direction_label(res['directory'], info.get(res['directory']))
@@ -857,6 +1213,7 @@ def main(argv=None):
         print((__doc__ or "").strip())
         return
     order = _valid_order(args.lebedev_order)
+    ui = UI()
 
     source, project, composition, target, nn, prefix = resolve_project()
     born = source / 'BORN'
@@ -901,14 +1258,23 @@ def main(argv=None):
     mpath = target / 'nac_directions.json'
     keep = {r['directory'] for r in manifest['directions']}
 
+    ui.banner('GEN_NAC', 'NAC multi-direction scaffolder  (RASCBEC suite)', [
+        ('sample', f'{composition}  ({nat} atoms)'),
+        ('target', target),
+        ('quadrature', f'Lebedev order {order}  {ui.g["sep"]}  {len(keep)} directions'),
+        ('BORN', born),
+        ('phonopy', exe),
+    ])
+
     # 0) Rewrite: drop stale dirNN folders left over from a previous run with a
     #    different order so the target holds exactly the current directions.
     removed = clean_stale_direction_dirs(target, keep)
     if removed:
-        print(f'Removed {removed} stale direction folder(s) '
-              f'(now {len(keep)} directions, Lebedev order {order}).', flush=True)
+        ui.warn(f'removed {removed} stale direction folder(s) '
+                f'(now {len(keep)} directions, Lebedev order {order})')
 
     write_manifest(mpath, manifest)
+    ui.ok(f'scaffolding {len(keep)} direction folder(s) in {target.name}/')
 
     # 1) Prepare every direction folder (symlinks + direction.conf).
     for row in manifest['directions']:
@@ -917,13 +1283,13 @@ def main(argv=None):
     # 2) Run the phonopy job for every direction, from scratch.
     #    Re-runs are idempotent: each direction regenerates its qpoints.yaml,
     #    so the outputs always reflect the current inputs and settings.
-    print(f'Running {len(manifest["directions"])} direction(s) '
-          f'(Lebedev order {order}) ...', flush=True)
+    ui.out('')
+    ui.rule('running phonopy per direction')
     info = {r['directory']: r for r in manifest['directions']}
     payloads = [(str(target / r['directory']), exe, nat)
                 for r in manifest['directions']]
     t0 = time.monotonic()
-    results = run_directions(payloads, args.jobs, threads=args.threads, info=info)
+    results = run_directions(payloads, args.jobs, threads=args.threads, info=info, ui=ui)
     dt = time.monotonic() - t0
 
     # 3) Report.
@@ -933,15 +1299,20 @@ def main(argv=None):
     for r in failed:
         label = r['directory'] if r else 'unknown'
         err = r['error'] if r else 'no result returned by worker'
-        print(f'FAILED {label}: {err}', flush=True)
+        ui.fail(f'{label}: {err}')
     if failed:
-        raise SystemExit(f'{len(failed)} direction(s) failed; see messages above.')
+        finish('GEN_NAC', f'{len(failed)} of {len(results)} direction(s) failed',
+               stream=ui.stream,
+               rows=[('manifest', mpath), ('elapsed', fmt_secs(dt))],
+               warnings=[f'{len(failed)} direction(s) failed; see messages above.'])
+        raise SystemExit(1)
 
-    print(f'Manifest: {mpath}')
-    print(f'All {len(manifest["directions"])} directional eigensystems completed '
-          f'(Lebedev order {order}).')
-    t = (f'{dt / 60:.1f} min' if dt >= 90 else f'{dt:.1f} s')
-    print(f'Total: {len(results)} direction(s) in {t}.', flush=True)
+    finish('GEN_NAC',
+           f'All {len(manifest["directions"])} directional eigensystems completed '
+           f'(Lebedev order {order}) in {fmt_secs(dt)}',
+           stream=ui.stream,
+           rows=[('manifest', mpath), ('sample', composition), ('directions', len(results))],
+           reward='nac_directions.json is ready for RASCBEC_phonopy.py')
     return 0
 
 

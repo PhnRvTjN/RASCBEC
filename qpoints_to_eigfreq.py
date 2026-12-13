@@ -53,6 +53,8 @@ converts internally via THZCM1).
 import yaml
 import numpy as np
 
+from gen_nac import UI
+
 # ── User settings ────────────────────────────────────────────────────────────
 QPOINTS_YAML    = 'qpoints.yaml'
 FREQ_CUTOFF  = 0.1   # THz — remove modes below this (acoustic + imaginary)
@@ -87,15 +89,17 @@ eigvecs_clean = eigvecs_all[keep, :]           # shape (N_modes, 3N)
 
 n_modes   = keep.sum()
 n_removed = nmodes - n_modes
-print(f"Total modes : {nmodes}")
-print(f"Removed     : {n_removed}  (freq < {FREQ_CUTOFF} THz)")
-print(f"Retained    : {n_modes}")
-print(f"Freq range  : {freqs_clean.min():.4f} - {freqs_clean.max():.4f} THz")
-print(f"             ({freqs_clean.min()*33.356:.2f} - {freqs_clean.max()*33.356:.2f} cm⁻¹)")
+ui = UI()
+ui.rule("mode filtering")
+ui.kv("total modes", nmodes)
+ui.kv("removed", f"{n_removed}  (freq < {FREQ_CUTOFF} THz)")
+ui.kv("retained", n_modes)
+ui.kv("freq range", f"{freqs_clean.min():.4f} - {freqs_clean.max():.4f} THz "
+                    f"({freqs_clean.min()*33.356:.2f} - {freqs_clean.max()*33.356:.2f} cm\u207b\u00b9)")
 
 # ── Norm check (rows of eigvecs_clean should be unit vectors) ────────────────
 norms = np.sum(eigvecs_clean**2, axis=1)
-print(f"Eigvec norm : min={norms.min():.5f}  max={norms.max():.5f}  (should be ~1.0)")
+ui.kv("eigvec norm", f"min={norms.min():.5f}  max={norms.max():.5f}  (should be ~1.0)")
 
 # ── Write files ───────────────────────────────────────────────────────────────
 # freqs : (N_modes,)  — straightforward
@@ -110,12 +114,12 @@ np.savetxt('eigvecs_phonopy.dat', eigvecs_out, fmt='%.10f')
 check_freqs  = np.loadtxt('freqs_phonopy.dat')
 check_eigv   = np.loadtxt('eigvecs_phonopy.dat')
 
-print(f"\nFile shapes written to disk:")
-print(f"  freqs_phonopy.dat   : {check_freqs.shape}   ← should be ({n_modes},)")
-print(f"  eigvecs_phonopy.dat : {check_eigv.shape}  ← should be ({natom*3}, {n_modes})")
+ui.rule("file shapes written")
+ui.kv("freqs_phonopy.dat", f"{check_freqs.shape}  (expected ({n_modes},))")
+ui.kv("eigvecs_phonopy.dat", f"{check_eigv.shape}  (expected ({natom*3}, {n_modes}))")
 
 assert check_freqs.shape == (n_modes,),          "freqs shape mismatch!"
 assert check_eigv.shape  == (natom*3, n_modes),  "eigvecs shape mismatch!"
 assert check_eigv.shape[1] == len(check_freqs),  "cols of eigvecs != len(freqs)!"
 
-print("\n✓ All shape checks passed — ready for RASCBEC.")
+ui.ok("all shape checks passed — ready for RASCBEC")

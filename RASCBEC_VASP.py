@@ -253,10 +253,13 @@ born effective charge." Computer Physics Communications 307 (2025): 109425.)
 
 import argparse
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from pymatgen.core import Element
+
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
 
 from plot_raman import (
     plot_raman_spectrum,
@@ -407,10 +410,6 @@ def structure_info(poscar='POSCAR'):
     ntype         = len(species_n)
     nat           = int(sum(species_n))
     modes         = nat * 3
-    print(f"Species : {species_names}")
-    print(f"Counts  : {species_n.tolist()}")
-    print(f"Masses  : {[round(m, 4) for m in atomic_mass]} amu  (via pymatgen)")
-    print(f"Atoms   : {nat}  |  Max modes: {modes}")
     return vol, species_n, atomic_mass, ntype, nat, modes, species_names
 
 
@@ -504,7 +503,7 @@ def load_bec_charges(outcar_map, nat, jobs=None):
     """
     def _read(key_path):
         key, path = key_path
-        print(f"  Reading BEC: {path}")
+        UI().step(f'reading BEC: {path}')
         return key, get_charges_from_OUTCAR(path, nat)
 
     items = list(outcar_map.items())
@@ -688,8 +687,8 @@ def load_vasp_phonon_data(freqs_file='freqs_vasp.dat',
         "check that both files were exported from the same VASP run.")
 
     if modes_max is not None:
-        print(f"Retained modes : {n_modes} / {modes_max}  "
-              f"(removed {modes_max - n_modes} imaginary / acoustic)")
+        UI().ok(f'retained modes: {n_modes} / {modes_max}  '
+                f'(removed {modes_max - n_modes} imaginary / acoustic)')
 
     eigvals = freqs           # cm-1 — no conversion
     hws     = freqs * CM1MEV  # cm-1 -> meV
@@ -810,7 +809,7 @@ def write_csv(out_csv, eigvals, activity, formula='', dopants='', file_label='',
         fh.write("# Mode,Freq_cm-1,Activity\n")
         for i, (freq, act) in enumerate(zip(eigvals, activity), 1):
             fh.write(f"{i:04d},{freq:.6f},{act:.6f}\n")
-    print(f"Written : {out_csv} ({len(eigvals)} modes)")
+    return out_csv
 
 
 # ===========================================================================
@@ -1181,17 +1180,18 @@ def main():
         return
 
     # --- 1. Structure ---
-    print("\n" + "=" * 70)
+    ui = UI()
+    t0 = time.monotonic()
     vol, species_n, atomic_mass, ntype, nat, modes, species_names = \
         structure_info('POSCAR')
 
     # --- 2. Resolve electric field magnitude ---
     if args.E is not None:
         E = args.E
-        print(f"\nE-field : {E} eV/Å (user-supplied)")
+        efield_src = 'user-supplied'
     else:
         E = read_efield_pead(OUTCAR_MAP['1'])
-        print(f"\nE-field : {E} eV/Å (auto-read from {OUTCAR_MAP['1']})")
+        efield_src = f'auto-read from {OUTCAR_MAP["1"]}'
 
     # --- 3. Derive naming and metadata from POSCAR composition ---
     chem = build_chemistry_metadata(
@@ -1202,21 +1202,28 @@ def main():
     base_name = raman_filename(chem, E)
     out_csv = args.out_csv or f"{base_name}.csv"
     out_png = args.out_png or f"{base_name}.png"
-    print(f"Formula : {formula}")
+
+    banner_rows = [
+        ('sample', formula),
+        ('e-field', f'{E} eV/Å  ({efield_src})'),
+        ('atoms', f'{nat}  ·  3N = {modes} modes'),
+        ('output', out_csv),
+    ]
     if dopants:
-        print(f"Dopants : {dopants}")
-    print(f"Output  : {out_csv}")
-    print("=" * 70)
+        banner_rows.insert(2, ('dopants', dopants))
+    ui.banner('RASCBEC', 'Raman activity from VASP DFPT + BEC  (RASCBEC suite)', banner_rows)
 
     # --- 4. Born Effective Charges ---
-    print("\nLoading BEC tensors ...")
+    ui.out('')
+    ui.rule('loading inputs')
+    ui.step('loading BEC tensors ...')
     charges = load_bec_charges(OUTCAR_MAP, nat, jobs=args.jobs)
 
     # --- 5. BEC derivatives ---
     dq = build_charge_derivatives(charges, nat, E)
 
     # --- 6. Phonon data from VASP DFPT output ---
-    print("\nLoading VASP phonon data ...")
+    ui.step('loading VASP phonon data (freqs_vasp.dat + eigvecs_vasp.dat) ...')
     eigvals, hws, eigvecs, n_modes = load_vasp_phonon_data(
         'freqs_vasp.dat', 'eigvecs_vasp.dat', modes_max=modes)
 
@@ -1226,13 +1233,14 @@ def main():
             "Check that the .dat files and POSCAR describe the same structure.")
 
     # --- 7. Raman activities ---
-    print("\nComputing Raman activities ...")
+    ui.step('computing Raman activities ...')
     activity = compute_raman_activities(dq, eigvecs, nat, n_modes)
 
     # --- 8. Write CSV ---
     write_csv(out_csv, eigvals, activity,
               formula=formula, dopants=dopants,
               file_label=chem["file_label"], E=E)
+    ui.ok(f'written: {out_csv} ({len(eigvals)} modes)')
 
     # --- 9. Plot ---
     if not args.no_plot:
@@ -1249,9 +1257,13 @@ def main():
             temp     = args.temp,
             laser_wl = args.laser_wl,
         )
-        print(f"Written : {out_png}")
-
-    print("\nDone.")
+    finish('RASCBEC_VASP',
+           f'{n_modes} modes, Raman activities + spectrum for {formula}',
+           stream=ui.stream,
+           rows=[('formula', formula), ('e-field', f'{E} eV/Å'),
+                 ('modes', n_modes), ('csv', out_csv),
+                 ('png', out_png if not args.no_plot else 'skipped'),
+                 ('elapsed', fmt_secs(time.monotonic() - t0))])
 
 
 if __name__ == '__main__':

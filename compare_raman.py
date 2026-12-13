@@ -235,6 +235,7 @@ import colorsys
 import glob as _glob
 import multiprocessing as mp
 import os
+import time
 import re
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -258,6 +259,7 @@ from plot_raman import (
 # Shared --jobs worker-count resolution (same helper the NAC/phonopy pipeline
 # uses) so the broadening-parallelism knob behaves identically everywhere.
 import gen_nac as nq
+from gen_nac import UI, Bar, Progress, finish, fmt_secs
 
 # ---------------------------------------------------------------------------
 # Defaults (aligned with plot_raman.py / plot_raman_waterfall.py)
@@ -389,8 +391,8 @@ def broaden_spectra(all_freqs, all_weights, x, gamma, jobs=None):
         ctx = mp.get_context('fork')
     except ValueError:  # platforms without fork
         ctx = None
-    print(f"  broadening {n} spectra on {workers} worker process(es) "
-          f"(--jobs {jobs if jobs is not None else 'auto'})", flush=True)
+    UI().step(f"broadening {n} spectra on {workers} worker process(es) "
+          f"(--jobs {jobs if jobs is not None else 'auto'})")
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
         return list(pool.map(_broaden_one, payloads, chunksize=1))
 
@@ -839,8 +841,8 @@ def build_all_spectra(all_freqs, all_acts, args):
     if inverted or misses_data:
         reason = ("not a valid window (need --freq-min < --freq-max)" if inverted
                   else f"misses the data range [{data_min:g}, {data_max:g}]")
-        print(f"  (note: window [{freq_min:g}, {freq_max:g}] {reason}; "
-              f"using the auto range [{auto_freq_min:g}, {auto_freq_max:g}] instead)")
+        UI().note(f"window [{freq_min:g}, {freq_max:g}] {reason}; "
+          f"using the auto range [{auto_freq_min:g}, {auto_freq_max:g}] instead")
         freq_min, freq_max = auto_freq_min, auto_freq_max
 
     # Resolution grid: covers every mode (with a 50 cm^-1 margin) and always
@@ -959,9 +961,9 @@ def build_trace_labels(all_meta, files, args) -> List[str]:
         seen[lbl] = seen.get(lbl, 0) + 1
     for lbl, cnt in seen.items():
         if cnt > 1:
-            print(f"  (warning: {cnt} spectra share the identical trace label "
-                  f"'{lbl}' -- the legend cannot distinguish them. "
-                  "Pass distinct --labels to disambiguate.)")
+            UI().warn(f"{cnt} spectra share the identical trace label "
+          f"'{lbl}' -- the legend cannot distinguish them. "
+          "Pass distinct --labels to disambiguate.")
 
     return trace_labels
 
@@ -1206,30 +1208,35 @@ def main():
     if args.help_ref:
         print((__doc__ or "").strip())
         return
+    ui = UI()
+    t0 = time.monotonic()
 
     waterfall_mode = args.offset > 0
     if waterfall_mode and not args.norm and not args.norm_each:
         args.norm_each = True
-        print("  (auto: --norm-each applied because --offset > 0)")
+        ui.note("auto: --norm-each applied because --offset > 0")
 
     show_labels = args.n_labels > 0 and waterfall_mode
     if args.n_labels > 0 and not waterfall_mode:
-        print("  (note: peak labels are shown only in --offset waterfall mode)")
+        ui.note("peak labels are shown only in --offset waterfall mode")
 
     # --re-norm only rescales against the displayed window; with the auto
     # window that window is the full range, so the flag is a no-op.
     custom_window = args.freq_max is not None or args.freq_min > 0
     if args.re_norm and not custom_window:
-        print("  (note: --re-norm is a no-op without a custom "
-              "--freq-min/--freq-max window; the auto window already spans the "
-              "full spectrum)")
+        ui.note("--re-norm is a no-op without a custom --freq-min/--freq-max "
+               "window; the auto window already spans the full spectrum")
 
     files = resolve_input_files(args)
 
     mode_str = "Raw Activity S(nu)" if args.raw_act else f"Stokes Intensity (T={args.temp:g} K, {args.laser_wl:g} nm)"
-    print(f"Comparing {len(files)} spectra [{mode_str}]:")
+    ui.banner("COMPARERAMAN", "multi-spectrum comparison  (RASCBEC suite)", [
+        ("spectra", len(files)),
+        ("mode", mode_str),
+    ])
+    ui.out("")
     for f in files:
-        print(f"  {Path(f).name}")
+        ui.step(Path(f).name)
 
     all_freqs, all_acts, all_irreps, all_meta = load_all(files)
 
@@ -1242,7 +1249,7 @@ def main():
         all_acts = [all_acts[i] for i in order]
         all_irreps = [all_irreps[i] for i in order]
         all_meta = [all_meta[i] for i in order]
-        print("  (sorted by base composition, then trace label)")
+        ui.note("sorted by base composition, then trace label")
 
     (spectra, x, in_window, full_min, full_max,
      freq_min, freq_max, all_weights) = build_all_spectra(all_freqs, all_acts, args)
@@ -1297,7 +1304,10 @@ def main():
         save_kwargs["dpi"] = int(args.dpi)
     fig.savefig(out_path, **save_kwargs)
     plt.close(fig)
-    print(f"\nSaved: {out_path}")
+    finish("COMPARERAMAN", f"{len(files)} spectra compared and saved",
+           stream=ui.stream,
+           rows=[("spectra", len(files)), ("output", out_path),
+                 ("elapsed", fmt_secs(time.monotonic() - t0))])
 
 
 if __name__ == '__main__':
