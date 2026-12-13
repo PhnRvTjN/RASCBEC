@@ -190,6 +190,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import yaml
@@ -579,6 +580,7 @@ def finish(tool, headline, *, warnings=(), reward=None, stream=None, rows=(),
         for ln in poke[1]:
             ui.out(ln)
         ui.out(f"  {ui.paint(poke[0] + ' says:', ui.VIOLET, bold=True)}")
+        assert text is not None
         for ln in textwrap.wrap(text, ui.width - 4) or [""]:
             ui.out("  " + ui.paint(ln, ui.VIOLET, italic=True))
         ui.out("")
