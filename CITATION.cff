@@ -8,6 +8,6 @@ title: "RASCBEC: A Fork for Extended Raman Workflows"
 authors:
   - family-names: "Nunna"
     given-names: "Phani Ravi Teja"
-version: "0.7.0"
-date-released: "2026-12-11"
+version: "0.8.0"
+date-released: "2026-12-24"
 repository-code: "https://github.com/PhnRvTjN/RASCBEC"
